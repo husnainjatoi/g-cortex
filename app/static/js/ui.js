@@ -81,11 +81,13 @@ export function table(cols, rows, opts = {}) {
 export function tabs(container, items, initial) {
   const bar = h('div', { class: 'tabs' });
   const body = h('div');
+  let latest = 0;   // a slower, earlier tab must not overwrite the tab the user picked afterwards
   const show = async (key) => {
+    const mine = ++latest;
     bar.querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.k === key));
     clear(body).append(h('div', { class: 'muted' }, 'Loading…'));
-    try { const node = await items.find(i => i.key === key).render(); clear(body).append(node); }
-    catch (e) { clear(body).append(errorBox(e)); }
+    try { const node = await items.find(i => i.key === key).render(); if (mine === latest) clear(body).append(node); }
+    catch (e) { if (mine === latest) clear(body).append(errorBox(e)); }
   };
   items.forEach(i => bar.append(h('button', { 'data-k': i.key, onclick: () => show(i.key) }, i.label)));
   container.append(bar, body);

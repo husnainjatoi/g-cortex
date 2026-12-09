@@ -1,5 +1,6 @@
 import { api, qs } from '../api.js';
 import { h, clear, put, table, badge, tabs, modal, confirmDialog, toast, field, select, form, pageHead, fmtDate, errorBox } from '../ui.js';
+import { md } from '../chat.js';
 
 const DAYS = ['M', 'T', 'W', 'Th', 'F', 'Sa'];
 const DAYN = { M: 'Mon', T: 'Tue', W: 'Wed', Th: 'Thu', F: 'Fri', Sa: 'Sat' };
@@ -170,18 +171,26 @@ async function planner() {
 }
 
 async function ask() {
-  const out = h('div'); const q = h('input', { placeholder: 'e.g. What is the add/drop policy? What is the minimum CGPA to graduate?', maxlength: 500 });
+  const out = h('div', { class: 'ask-out', 'aria-live': 'polite' });
+  const q = h('input', { placeholder: 'e.g. What is the add/drop policy?', maxlength: 500, 'aria-label': 'Your question' });
+  const btn = h('button', { class: 'btn primary' }, 'Ask');
   const go = async () => {
+    if (btn.disabled) return;
+    btn.disabled = true; btn.textContent = 'Searching…';
     try {
       const r = await api.post('/api/courses/ask', { question: q.value });
-      put(clear(out), r.found ? [h('div', { class: 'alert ok' }, 'Answers below come from official GIKI documents (giki.edu.pk). Check the cited source for the authoritative text.'),
-        r.passages.map(p => h('div', { class: 'card flat' }, h('div', { class: 'row spread' }, h('b', null, p.source_title || 'GIKI document'), badge(p.similarity ? `match ${Math.round(p.similarity * 100)}%` : 'text match', 'info')),
-          h('div', { class: 'small muted' }, [p.section ? `Section: ${p.section}` : null, p.page ? `p. ${p.page}` : null, p.retrieved_at ? `retrieved ${p.retrieved_at}` : null].filter(Boolean).join(' · ')), h('p', { style: 'white-space:pre-wrap' }, p.text),
-          h('a', { href: p.source_url, target: '_blank', rel: 'noopener' }, p.source_url)))] : h('div', { class: 'alert warn' }, r.answer));
-    } catch (e) { clear(out).append(errorBox(e)); }
+      if (!r.found) { put(out, h('div', { class: 'alert warn' }, r.answer)); return; }
+      const srcs = r.sources || [];
+      put(out, h('div', { class: 'card flat ask-answer' }, h('div', { html: md(r.answer) }),
+        srcs.length ? h('details', { class: 'ask-sources small muted' }, h('summary', null, srcs.length === 1 ? 'Source' : `Sources (${srcs.length})`),
+          h('ul', null, srcs.map(s => h('li', null, h('a', { href: s.link, target: '_blank', rel: 'noopener' }, s.label), s.page ? `, p. ${s.page}` : '')))) : null));
+    } catch (e) { put(out, errorBox(e)); }
+    finally { btn.disabled = false; btn.textContent = 'Ask'; }
   };
+  btn.addEventListener('click', go);
   q.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
-  return h('div', { class: 'card' }, h('h2', null, 'Ask GIKI'), h('p', { class: 'muted' }, 'Searches only official GIKI documents (Student Handbook, prospectus, calendar and other pages on giki.edu.pk). If the answer is not in them, it says so instead of guessing.'), h('div', { class: 'row' }, h('div', { style: 'flex:1' }, q), h('button', { class: 'btn primary', onclick: go }, 'Ask')), h('div', { style: 'margin-top:12px' }, out));
+  return h('div', { class: 'card' }, h('h2', null, 'Ask GIKI'), h('p', { class: 'muted' }, 'Answers from official GIKI documents.'),
+    h('div', { class: 'row' }, h('div', { style: 'flex:1' }, q), btn), h('div', { style: 'margin-top:12px' }, out));
 }
 
 async function record() {

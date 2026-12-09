@@ -28,3 +28,11 @@ Take a dump first (`pg_dump "$DATABASE_URL" > before.sql`). To undo only the add
   and re-create the two original unique indexes from 006. Imported official courses can be removed with `DELETE FROM courses WHERE origin='official' AND catalog_only AND course_code NOT IN (SELECT course_code FROM course_history)` after deleting their prerequisite/source rows. Demo progress rows: `DELETE FROM course_history WHERE term='Demo assumption'`.
 * **008** `DROP INDEX uq_mess_expenses_one_active_per_month; ALTER TABLE mess_expenses DROP COLUMN status, DROP COLUMN supersedes_id, DROP COLUMN correction_reason;` (expenditure history is a financial record: export `mess_expenses` first).
 * **006/007** added societies, reservation types, document-version columns, `academic_programs`, `program_courses`, `program_tracks`, the shared-cost billing mode and the 15,000 deposit records; they only add objects and rows, nothing of the original schema is altered. Remove the deposit rows with `DELETE FROM mess_deposit_transactions WHERE reference LIKE 'ADMISSION-%'` if ever required.
+
+## 012 (Ask GIKI)
+**012** replaces the global `knowledge_chunks UNIQUE(content_hash)` with `UNIQUE(source_id, content_hash)` so a passage repeated in two
+editions keeps its provenance in each. It is idempotent (some development databases already had the per-source constraint from a withdrawn
+`011_policy_sources.sql`). To undo, first remove the duplicate rows the old rule could not hold, keeping the oldest copy:
+`DELETE FROM knowledge_chunks a USING knowledge_chunks b WHERE a.content_hash=b.content_hash AND a.chunk_id>b.chunk_id;`
+then `ALTER TABLE knowledge_chunks DROP CONSTRAINT knowledge_chunks_source_id_content_hash_key; ALTER TABLE knowledge_chunks ADD UNIQUE (content_hash);`
+and restore `ON CONFLICT (content_hash)` in `app/services/knowledge.py`. Answers are composed at request time, so no other data changes.

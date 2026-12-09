@@ -150,14 +150,16 @@ def get_my_degree_progress(programme: str = "", track: str = "") -> dict:
 
 @tool
 def ask_giki_policy(question: str) -> dict:
-    """Answer academic/regulatory questions from OFFICIAL GIKI documents (giki.edu.pk: Student Handbook, prospectus, calendar...) via retrieval.
-    Base the answer ONLY on the returned passages, cite the source title/section/page and URL given, and if found=false say plainly that the
-    official documents indexed do not answer it. Never state a policy that was not retrieved.
+    """Answer academic/regulatory/curriculum questions from OFFICIAL GIKI documents (giki.edu.pk: Student Handbook, prospectus, calendar...).
+    Returns one consolidated `answer` already grounded in the official sources, with an inline markdown link to the document. Relay that answer
+    (you may shorten it, never add facts) and keep its link; do not append source lists. If found=false say plainly that the official
+    documents do not answer it. Never state a policy that is not in the answer.
 
     Args:
         question: The policy question in natural language.
     """
-    return {"ok": True, **courses.ask_giki(question)}
+    r = courses.ask_giki(question)
+    return {"ok": True, "found": r["found"], "answer": r["answer"], "sources": r.get("sources", [])}
 
 
 COURSE_TOOLS = [get_available_courses, get_course_details, check_prerequisites, check_schedule_conflicts, get_my_registrations,

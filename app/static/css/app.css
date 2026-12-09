@@ -138,3 +138,5 @@ textarea{min-height:70px;resize:vertical} .field{margin-bottom:12px} .form-grid{
 .seg{display:inline-flex;border:1px solid #ccd3e6;border-radius:9px;overflow:hidden;margin-bottom:14px} .seg button{border:0;background:#fff;padding:8px 16px;font-weight:600;cursor:pointer;color:var(--ink)} .seg button.active{background:var(--indigo);color:#fff}
 .venue-card{display:flex;flex-direction:column;gap:6px} .venue-card .tags{display:flex;flex-wrap:wrap;gap:6px}
 .force-wrap{min-height:100vh;display:grid;place-items:center;padding:20px;background:linear-gradient(135deg,#eef0ff,#f7fbff)} .force-card{max-width:480px;width:100%;background:#fff;border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);padding:26px}
+.ask-answer p{margin:0 0 8px;line-height:1.55} .ask-answer ul{margin:4px 0 8px 18px} .ask-answer a{text-decoration:underline;text-underline-offset:2px}
+.ask-sources{margin-top:6px} .ask-sources summary{cursor:pointer;width:max-content} .ask-sources ul{margin:6px 0 0 18px;padding:0}

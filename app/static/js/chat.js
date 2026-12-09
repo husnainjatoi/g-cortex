@@ -7,6 +7,8 @@ const state = { sessionId: sessionStorage.getItem('gcortex_chat') || null, start
 export function md(text) {
   let s = esc(text);
   s = s.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>');
+  // [text](url) becomes a link only for official giki.edu.pk addresses; the text is already escaped, so no markup can be injected
+  s = s.replace(/\[([^\]\n]{1,120})\]\((https:\/\/(?:[a-z0-9-]+\.)*giki\.edu\.pk\/[^\s)]*)\)/gi, '<a href="$2" target="_blank" rel="noopener">$1</a>');
   const lines = s.split('\n'); const out = []; let list = false;
   for (const ln of lines) {
     const m = ln.match(/^\s*[*\-•]\s+(.*)/);

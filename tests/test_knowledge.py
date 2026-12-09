@@ -262,7 +262,9 @@ def test_ask_giki_answers_from_official_documents_with_sources(handbook_indexed,
     assert any(m.lower() in text.lower() for m in must_contain), (question, text[:400])
     top = r["passages"][0]
     assert top["source_url"] == HANDBOOK and crawler.is_official_url(top["source_url"]) and top["retrieved_at"] and top["source_title"]
-    assert "Source:" in r["answer"] and "giki.edu.pk" in r["answer"]
+    # one consolidated answer citing the official document through an inline link, without appended source lists
+    assert f"]({HANDBOOK}" in r["answer"] and "Source:" not in r["answer"] and "retrieved" not in r["answer"].lower()
+    assert r["sources"] and r["sources"][0]["url"] == HANDBOOK
 
 
 @pytest.mark.network
@@ -272,3 +274,21 @@ def test_ask_giki_does_not_invent_unsupported_policies(handbook_indexed):
         assert r["found"] is False and r["passages"] == [] and "will not guess" in r["answer"]
     # the team-authored legacy policy rows are not official and are never used as answers
     assert all(p["source_url"].startswith("https://giki.edu.pk/") for p in courses.ask_giki("add drop courses third week")["passages"])
+
+
+@pytest.mark.network
+@pytest.mark.llm
+@pytest.mark.parametrize("question,must_contain", [
+    ("What is the add/drop policy?", ("three weeks",)),
+    ("Can I repeat a course to improve my grade?", ("repeat",)),
+])
+def test_ask_giki_synthesizes_one_concise_linked_answer_with_the_real_model(handbook_indexed, question, must_contain):
+    from app.knowledge import answer
+    knowledge._CACHE.clear()
+    r = courses.ask_giki(question)
+    if r.get("mode") != "synthesized":
+        pytest.skip("language model unavailable (quota/overload); the extractive fallback answered instead")
+    assert r["found"] and any(m in r["answer"].lower() for m in must_contain), r["answer"]
+    assert len(r["answer"].split()) <= 160 and "Source:" not in r["answer"] and "retrieved" not in r["answer"].lower()
+    links = answer.links_in(r["answer"])
+    assert 1 <= len(links) <= 2 and all(u.startswith(HANDBOOK) or u.startswith("https://giki.edu.pk/") for u in links)
