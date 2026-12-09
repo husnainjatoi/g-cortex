@@ -11,6 +11,9 @@ import pytest
 
 BASE = os.environ.get("DATABASE_URL", "postgresql://postgres:postgres@localhost/gcortex_db").replace("postgresql+psycopg2://", "postgresql://")
 TEST_URL = os.environ.get("TEST_DATABASE_URL") or re.sub(r"/[^/]+$", "/gcortex_test", BASE)
+# The harness drops and re-seeds its database, so it must never point at the development database.
+if TEST_URL.rsplit("/", 1)[-1].split("?")[0] != "gcortex_test":
+    raise RuntimeError("Refusing to run: the test database must be named gcortex_test (it is dropped and re-created).")
 os.environ["DATABASE_URL"] = TEST_URL
 os.environ["BACKGROUND_JOBS"] = "false"
 
