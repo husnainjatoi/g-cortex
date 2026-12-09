@@ -6,6 +6,8 @@
   python -m app.cli set-dob USER_ID 2003-05-17
   python -m app.cli provision-all            # initial passwords: DOB (YYYYMMDD) for students/faculty, ADMIN_INITIAL_PASSWORD for admins
   python -m app.cli reset-initial USER_ID    # re-issue the temporary initial credential (forces a change at next sign-in)
+  python -m app.cli synthetic-grades 2024405 ...               # TEST accounts only: realistic letter grades, marked synthetic
+  python -m app.cli synthetic-offerings BSCS --semesters 3 5 7  # generated clash-free offerings, marked synthetic (--clear withdraws them)
 Passwords are read from a hidden prompt (or GCORTEX_PASSWORD) and are never accepted as command-line arguments; initial passwords are never printed.
 """
 import argparse
@@ -50,6 +52,11 @@ def main(argv=None):
     r = sub.add_parser("reset-initial"); r.add_argument("user_id")
     dp = sub.add_parser("init-demo-progress", help="mark earlier semesters passed and the current one in progress for EXPLICITLY named demo/seed students")
     dp.add_argument("students", nargs="+"); dp.add_argument("--program", default=None); dp.add_argument("--track", default=None)
+    sg = sub.add_parser("synthetic-grades", help="give the synthetic/seed records of the named TEST students realistic letter grades and terms (marked synthetic)")
+    sg.add_argument("students", nargs="+")
+    so = sub.add_parser("synthetic-offerings", help="offer semesters of a programme this term with generated, clash-free timetables (marked synthetic)")
+    so.add_argument("program"); so.add_argument("--semesters", nargs="+", type=int, required=True); so.add_argument("--capacity", type=int, default=50)
+    so.add_argument("--clear", action="store_true", help="withdraw the generated offerings again (only those without registrations)")
     args = ap.parse_args(argv)
 
     if args.cmd == "create-admin":
@@ -72,6 +79,15 @@ def main(argv=None):
         import json
         from app.services import curriculum
         print(json.dumps(curriculum.init_demo_progress(curriculum.SYSTEM, args.students, args.program, args.track), indent=2))
+    elif args.cmd in ("synthetic-grades", "synthetic-offerings"):
+        import json
+        from app import seed_academic
+        from app.services.curriculum import SYSTEM
+        if args.cmd == "synthetic-grades":
+            out = seed_academic.assign_synthetic_grades(SYSTEM, args.students)
+        else:
+            out = seed_academic.schedule_synthetic_offerings(SYSTEM, args.program, args.semesters, args.capacity, clear=args.clear)
+        print(json.dumps(out, indent=2, default=str))
     elif args.cmd == "provision-all":
         res = auth.provision_all_initial(None, only_missing=True)
         print(f"initial credentials issued to {len(res['provisioned'])} account(s); each user must change the password at first sign-in")

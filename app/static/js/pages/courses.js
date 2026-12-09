@@ -4,6 +4,14 @@ import { md } from '../chat.js';
 
 const DAYS = ['M', 'T', 'W', 'Th', 'F', 'Sa'];
 const DAYN = { M: 'Mon', T: 'Tue', W: 'Wed', Th: 'Thu', F: 'Fri', Sa: 'Sat' };
+const gradeTone = (g) => (g === 'F' ? 'bad' : ['W', 'I'].includes(g) ? 'mute' : ['D', 'D+', 'C-'].includes(g) ? 'warn' : 'ok');
+// [{day,start,end,kind}] -> "Mon, Wed, Fri 09:00–10:00 · Lecture Room 2" (sessions at different times are listed separately)
+function meetingText(meetings, kind, room) {
+  const groups = new Map();
+  meetings.filter(m => m.kind === kind).forEach(m => { const k = `${m.start}–${m.end}`; groups.set(k, [...(groups.get(k) || []), DAYN[m.day] || m.day]); });
+  if (!groups.size) return null;
+  return [...groups].map(([t, days]) => `${days.join(', ')} ${t}`).join('; ') + (room ? ` · ${room}` : '');
+}
 
 export async function render(root, ctx) {
   root.append(pageHead('Courses & Timetable', 'Browse the live catalogue, register, plan and ask GIKI.'));
@@ -50,14 +58,24 @@ async function catalog(ctx) {
   async function details(code) {
     const c = await api.get(`/api/courses/${code}`);
     const chain = (nodes) => h('ul', null, nodes.map(n => h('li', null, `${n.course_code} – ${n.title}`, n.prerequisites.length ? chain(n.prerequisites) : null)));
-    modal({ title: `${c.course_code} – ${c.title}`, body: h('div', null,
-      h('p', null, c.description || 'No description provided.'),
-      h('div', { class: 'grid g2' }, h('div', null, h('b', null, 'Credit hours: '), c.credits), h('div', null, h('b', null, 'Instructor: '), c.instructor || '—'),
-        h('div', null, h('b', null, 'Lecture: '), c.slot || '—'), h('div', null, h('b', null, 'Lab: '), c.lab_slot || '—'), h('div', null, h('b', null, 'Seats left: '), `${c.seats_left} of ${c.capacity}`), h('div', null, h('b', null, 'Category: '), c.category)),
-      h('h3', { style: 'margin-top:14px' }, 'Prerequisite chain'), c.prerequisite_chain.length ? chain(c.prerequisite_chain) : h('p', { class: 'muted' }, 'No prerequisites.'),
-      c.student_status === 'blocked_prerequisites' ? h('div', { class: 'alert warn' }, `You are missing: ${c.missing_prerequisites.join(', ')}`) : null,
-      c.catalog_only ? h('div', { class: 'alert info' }, 'This course is in the official GIKI catalogue but is not scheduled this term, so it cannot be registered yet.') : null,
-      c.official_source ? h('p', { class: 'small muted' }, 'Official source: ', h('a', { href: c.official_source.source_url, target: '_blank', rel: 'noopener' }, c.official_source.source_title || 'giki.edu.pk'), c.official_source.source_page ? `, p. ${c.official_source.source_page}` : '', ` · retrieved ${fmtDate(c.official_source.retrieved_at)}`, c.official_source.prereq_status === 'ambiguous' ? ` · official prerequisite text: “${c.official_source.official_prereq_text}”` : '') : null) });
+    const o = c.offering;
+    const hours = [c.lecture_hours ? `${c.lecture_hours} h lecture` : null, c.lab_hours ? `${c.lab_hours} h lab` : null].filter(Boolean).join(' + ');
+    const line = (label, value) => value ? h('div', { class: 'kv' }, h('span', { class: 'muted' }, label), h('span', null, value)) : null;
+    const src = c.official_source;
+    modal({ title: `${c.course_code} – ${c.title}`, wide: true, body: h('div', { class: 'course-details' },
+      h('div', { class: 'kvs' }, line('Credit hours', `${c.credits}${hours ? ` (${hours} per week)` : ''}`), line('Department', c.department), line('Category', c.category)),
+      c.description ? h('p', null, c.description) : null,
+      h('h3', null, `This term · ${o.term}`),
+      o.offered ? h('div', { class: 'kvs' },
+        line('Lecture', meetingText(o.meetings, 'lecture', o.room)), line('Lab', meetingText(o.meetings, 'lab', o.lab_room)),
+        line('Instructor', o.instructor || 'To be announced'), line('Seats', `${o.seats_left} of ${o.capacity} left`),
+        o.provisional ? h('p', { class: 'small muted' }, 'Timetable and rooms are provisional until confirmed by the Academic Office.') : null)
+        : h('p', { class: 'muted' }, 'Not offered this term.'),
+      h('h3', null, 'Prerequisites'), c.prerequisite_chain.length ? chain(c.prerequisite_chain) : h('p', { class: 'muted' }, 'None.'),
+      c.student_status === 'blocked_prerequisites' ? h('div', { class: 'alert warn' }, `You still need: ${c.missing_prerequisites.join(', ')}`) : null,
+      c.programmes.length ? [h('h3', null, 'In degree plans'), h('ul', { class: 'plain' }, c.programmes.map(p => h('li', null, `${p.name}${p.track ? ` (${p.track})` : ''} — semester ${p.semester}`)))] : null,
+      c.my_record.length ? [h('h3', null, 'Your record'), h('ul', { class: 'plain' }, c.my_record.map(r => h('li', null, badge(r.grade, gradeTone(r.grade)), ` ${r.term || ''}`, r.counted ? '' : h('span', { class: 'small muted' }, ' · not counted (repeated)'))))] : null,
+      src ? h('p', { class: 'small muted', style: 'margin-top:14px' }, h('a', { href: src.source_page ? `${src.source_url}#page=${src.source_page}` : src.source_url, target: '_blank', rel: 'noopener' }, src.source_title || 'Official GIKI catalogue'), src.source_page ? `, p. ${src.source_page}` : '') : null) });
   }
   q.addEventListener('input', () => { clearTimeout(q._t); q._t = setTimeout(load, 250); }); cat.addEventListener('change', load); scope.addEventListener('change', load);
   wrap.append(h('div', { class: 'row', style: 'margin-bottom:12px' }, h('div', { style: 'flex:1;min-width:220px' }, q), h('div', null, cat), h('div', null, scope)), out);
@@ -91,8 +109,8 @@ async function timetable() {
       const cell = h('div', { class: 'cell', style: `height:${PX}px` });
       t.entries.filter(e => e.day === d && parseInt(e.start) === hr).forEach(e => {
         const [sh, sm] = e.start.split(':').map(Number), [eh, em] = e.end.split(':').map(Number);
-        cell.append(h('div', { class: `ev ${e.kind} ${clashKeys.has(e.course_code + d) ? 'clash' : ''}`, style: `top:${(sm / 60) * PX}px;height:${((eh * 60 + em) - (sh * 60 + sm)) / 60 * PX - 3}px`, title: `${e.title} (${e.kind})` },
-          h('b', null, e.course_code), ` ${e.start}-${e.end}`, h('div', null, e.kind === 'lab' ? 'Lab' : e.title)));
+        cell.append(h('div', { class: `ev ${e.kind} ${clashKeys.has(e.course_code + d) ? 'clash' : ''}`, style: `top:${(sm / 60) * PX}px;height:${((eh * 60 + em) - (sh * 60 + sm)) / 60 * PX - 3}px`, title: `${e.title} (${e.kind})${e.room ? ' · ' + e.room : ''}` },
+          h('b', null, e.course_code), ` ${e.start}-${e.end}`, h('div', null, e.room || (e.kind === 'lab' ? 'Lab' : e.title))));
       });
       grid.append(cell);
     });
@@ -117,7 +135,7 @@ async function degree() {
       put(body,
         d.program.plan_status !== 'parsed' ? h('div', { class: 'alert warn' }, 'Part of this programme\'s plan could not be read unambiguously from the prospectus and is under administrator review.') : null,
         d.is_students_own_programme ? null : h('div', { class: 'alert info' }, `What-if: this is ${d.program.name}, not your programme. Courses you have already passed count wherever the same course code appears. Nothing is changed.`),
-        d.demo_assumption && d.is_students_own_programme ? h('div', { class: 'alert info' }, 'Demo account: earlier semesters are assumed passed and the current semester assumed in progress (no grades are recorded for these).') : null,
+        d.demo_assumption && d.is_students_own_programme ? h('p', { class: 'small muted' }, 'Earlier semesters on this account are sample records, not an official transcript.') : null,
         h('div', { class: 'grid g4' }, statCard2('Completed', c.completed), statCard2('In progress', c.in_progress), statCard2('Remaining', c.remaining), statCard2('Programme total', c.total)),
         d.timetable_conflicts.length ? h('div', { class: 'alert warn' }, 'Timetable clashes with your registered courses: ', d.timetable_conflicts.map(x => `${x.course} vs ${x.conflicts_with}`).join(', ')) : null,
         d.semesters.map(sem => h('div', { class: 'card' }, h('h3', null, `Semester ${sem.semester}`, h('span', { class: 'small muted' }, `  ${sem.credits_completed} credit hours completed`)),
@@ -195,6 +213,16 @@ async function ask() {
 
 async function record() {
   const r = await api.get('/api/courses/me/record');
-  return h('div', null, h('div', { class: 'row', style: 'margin-bottom:12px' }, h('b', null, 'CGPA: '), r.cgpa ?? '—', h('b', null, '  Credits earned: '), r.credits_earned, h('span', { class: 'muted' }, `· ${r.profile.program || ''} · Semester ${r.profile.current_semester || ''}`)),
-    table([{ label: 'Code', key: 'course_code' }, { label: 'Title', key: 'title' }, { label: 'Credits', key: 'credits' }, { label: 'Grade', render: x => badge(x.grade, x.grade === 'F' ? 'bad' : 'ok') }, { label: 'Term', key: 'term' }], r.history, { empty: 'No completed courses on record.' }));
+  const wrap = h('div');
+  wrap.append(h('div', { class: 'grid g3', style: 'margin-bottom:14px' },
+    h('div', { class: 'card stat' }, h('div', { class: 'small muted' }, 'CGPA'), h('div', { class: 'big' }, r.cgpa != null ? r.cgpa.toFixed(2) : '—')),
+    h('div', { class: 'card stat' }, h('div', { class: 'small muted' }, 'Credits earned'), h('div', { class: 'big' }, r.credits_earned)),
+    h('div', { class: 'card stat' }, h('div', { class: 'small muted' }, 'Programme'), h('div', null, r.profile.program || '—', r.profile.current_semester ? h('div', { class: 'small muted' }, `Semester ${r.profile.current_semester}`) : null))));
+  if (!r.history.length) { wrap.append(h('div', { class: 'card empty' }, 'No completed courses on record.')); return wrap; }
+  [...r.terms].reverse().forEach(t => wrap.append(h('div', { class: 'card record-term', style: 'margin-bottom:12px' },
+    h('div', { class: 'row spread' }, h('h3', { style: 'margin:0' }, t.term), h('span', { class: 'muted' }, t.gpa != null ? `GPA ${t.gpa.toFixed(2)} · ${t.credits} credits` : '')),
+    table([{ label: 'Code', render: x => h('b', null, x.course_code) }, { label: 'Title', key: 'title' }, { label: 'Credits', key: 'credits' },
+      { label: 'Grade', render: x => h('span', null, badge(x.grade, gradeTone(x.grade)), x.repeated ? h('span', { class: 'small muted' }, ' repeated') : null) }], t.courses))));
+  wrap.append(h('p', { class: 'small muted' }, 'CGPA counts the latest attempt of each course; W, I, E and P are not included.', r.unofficial ? ' This is not an official transcript.' : ''));
+  return wrap;
 }

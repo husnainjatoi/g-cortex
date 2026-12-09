@@ -101,10 +101,13 @@ def planner_data(actors):
         cur.execute("DELETE FROM program_courses"); cur.execute("DELETE FROM academic_programs")
         cur.execute("INSERT INTO knowledge_sources (url, title, doc_type, status, full_text) VALUES (%s,'Undergraduate Prospectus 2025','pdf','active',%s) ON CONFLICT (url) DO UPDATE SET full_text=EXCLUDED.full_text, status='active'", (URL, text))
     curriculum.import_prospectus_2025(actors["acad"])
+    with db.tx() as cur:   # the excerpt holds semesters 1-2 only: a second-semester student has courses completed AND in progress
+        cur.execute("UPDATE student_profiles SET current_semester=2 WHERE user_id='2024405'")
     curriculum.init_demo_progress(actors["acad"], ["2024405"], "BSAI")
     yield
     with db.tx() as cur:
-        cur.execute("DELETE FROM student_course_progress"); cur.execute("DELETE FROM course_history WHERE term='Demo assumption'")
+        cur.execute("UPDATE student_profiles SET current_semester=5 WHERE user_id='2024405'")
+        cur.execute("DELETE FROM student_course_progress"); cur.execute("DELETE FROM course_history WHERE source='synthetic'")
         cur.execute("UPDATE student_profiles SET program_id=NULL, is_demo=FALSE"); cur.execute("DELETE FROM course_history WHERE course_code IN (SELECT course_code FROM courses WHERE origin='official')")
         cur.execute("DELETE FROM program_courses"); cur.execute("DELETE FROM academic_programs")
         cur.execute("DELETE FROM course_prerequisites WHERE course_code IN (SELECT course_code FROM courses WHERE origin='official')")

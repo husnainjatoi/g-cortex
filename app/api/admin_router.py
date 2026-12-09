@@ -22,6 +22,8 @@ class CourseCreate(BaseModel):
     instructor: str | None = None
     description: str | None = None
     domains: str | None = None
+    room: str | None = None
+    lab_room: str | None = None
 
 
 class CoursePatch(BaseModel):
@@ -38,6 +40,8 @@ class CoursePatch(BaseModel):
     is_active: bool | None = None
     catalog_only: bool | None = None
     department: str | None = None
+    room: str | None = None
+    lab_room: str | None = None
 
 
 class GradeBody(BaseModel):

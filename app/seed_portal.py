@@ -1,6 +1,6 @@
 """Idempotent reference data for the portal (instructors, lab slots, academic history, society memberships).
 
-This only fills in NON-secret demo/reference data on top of seed_db.py. It never creates passwords.
+This only fills in NON-secret reference data on top of seed_db.py (academic history rows are marked source='seed'). It never creates passwords.
 Run:  python -m app.seed_portal
 """
 from app import db
@@ -43,7 +43,7 @@ def seed() -> None:
             if not cur.fetchone():
                 continue
             for code, grade in HISTORY[uid]:
-                cur.execute("INSERT INTO course_history (user_id, course_code, grade, term) VALUES (%s,%s,%s,'Previous') ON CONFLICT DO NOTHING", (uid, code, grade))
+                cur.execute("INSERT INTO course_history (user_id, course_code, grade, term, source) VALUES (%s,%s,%s,'Previous','seed') ON CONFLICT DO NOTHING", (uid, code, grade))
             cur.execute("UPDATE student_profiles SET interests=%s, current_semester=%s WHERE user_id=%s AND interests=''", (INTERESTS[uid], SEMESTER[uid], uid))
         # team-seeded societies (campus_societies) become legacy rows of the master societies table; official ones are imported by app.services.societies
         cur.execute("""INSERT INTO societies (name, name_key, category, origin, advisor_id)
@@ -54,6 +54,12 @@ def seed() -> None:
                            AND EXISTS (SELECT 1 FROM users WHERE user_id=%s) ON CONFLICT DO NOTHING""", (uid, role, soc, uid))
     from app.services import billing
     billing.ensure_all_student_deposits(paid=True)
+    # team-authored history rows ('seed') get real-looking terms instead of 'Previous'; their grades are kept
+    from app import seed_academic
+    from app.services.curriculum import SYSTEM
+    present = [u["user_id"] for u in db.query("SELECT user_id FROM users WHERE user_id = ANY(%s) AND role='student'", (list(HISTORY),))]
+    if present:
+        seed_academic.assign_synthetic_grades(SYSTEM, present)
 
 
 if __name__ == "__main__":

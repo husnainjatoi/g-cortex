@@ -10,8 +10,14 @@ from .errors import Conflict, Forbidden, NotFound, RuleViolation, ValidationFail
 COURSE_ENROLLED = "course.enrolled"
 COURSE_DROPPED = "course.dropped"
 
-PASS_NO_GRADE = "P"        # pass without a letter grade (e.g. the demo-progress assumption): counts as passed/earned, never enters CGPA
-PASSING = {"A+": 4.0, "A": 4.0, "A-": 3.67, "B+": 3.33, "B": 3.0, "B-": 2.67, "C+": 2.33, "C": 2.0, "C-": 1.67, "D": 1.0}
+# Official GIKI grading scale (Student Handbook 2023-24 §3.9.1, UG Prospectus 2025 p. 29): grade points per credit hour.
+GRADE_POINTS = {"A": 4.0, "A-": 3.67, "B+": 3.33, "B": 3.0, "B-": 2.67, "C+": 2.33, "C": 2.0, "C-": 1.67, "D+": 1.33, "D": 1.0, "F": 0.0}
+PASSING = {g: p for g, p in GRADE_POINTS.items() if g != "F"}      # D is the minimum acceptable grade
+PASS_NO_GRADE = "P"        # pass/fail courses (e.g. summer training): requirement met, never enters the GPA
+SATISFIED = set(PASSING) | {PASS_NO_GRADE, "E"}                     # E = exemption
+NOT_COUNTED = {"W", "I"}   # withdrawn / incomplete: on the transcript, no credit, not in the GPA, and never replace an earlier result
+GRADES = [*GRADE_POINTS, "W", "I", "E", "P"]
+_SEASON = {"spring": 1, "summer": 2, "fall": 3}
 DAY_ORDER = ["M", "T", "W", "Th", "F", "Sa", "Su"]
 CODE_RE = re.compile(r"^[A-Z]{2,4}\d{3}$")
 _SLOT_RE = re.compile(r"^\s*((?:Th|Sa|Su|M|T|W|F)+)\s+(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*$")
@@ -20,17 +26,24 @@ _SLOT_RE = re.compile(r"^\s*((?:Th|Sa|Su|M|T|W|F)+)\s+(\d{1,2}):(\d{2})\s*-\s*(\
 # ── Timetable primitives ────────────────────────────────────
 
 def parse_slot(slot: str | None) -> list[tuple[str, int, int]]:
-    """'MWF 11:00-12:00' -> [('M',660,720), ('W',660,720), ('F',660,720)]. Returns [] for empty slots."""
+    """'MWF 11:00-12:00' -> [('M',660,720), ('W',660,720), ('F',660,720)]. Sessions at different times are separated by ';':
+    'M 09:00-10:30; Th 11:00-12:30'. Returns [] for empty slots."""
     if not slot:
         return []
-    m = _SLOT_RE.match(slot)
-    if not m:
-        raise ValidationFailed(f"Invalid time slot '{slot}'. Use e.g. 'MWF 11:00-12:00' or 'TTh 14:00-15:30'.")
-    days = re.findall(r"Th|Sa|Su|M|T|W|F", m.group(1))
-    start, end = int(m.group(2)) * 60 + int(m.group(3)), int(m.group(4)) * 60 + int(m.group(5))
-    if not (0 <= start < end <= 24 * 60):
-        raise ValidationFailed(f"Invalid time range in slot '{slot}'.")
-    return [(d, start, end) for d in days]
+    out: list[tuple[str, int, int]] = []
+    for part in slot.split(";"):
+        m = _SLOT_RE.match(part)
+        if not m:
+            raise ValidationFailed(f"Invalid time slot '{slot}'. Use e.g. 'MWF 11:00-12:00', 'TTh 14:00-15:30' or 'M 09:00-10:30; Th 11:00-12:30'.")
+        days = re.findall(r"Th|Sa|Su|M|T|W|F", m.group(1))
+        start, end = int(m.group(2)) * 60 + int(m.group(3)), int(m.group(4)) * 60 + int(m.group(5))
+        if not (0 <= start < end <= 24 * 60):
+            raise ValidationFailed(f"Invalid time range in slot '{slot}'.")
+        for d in days:
+            if any(d == d2 and start < e2 and s2 < end for d2, s2, e2 in out):
+                raise ValidationFailed(f"Slot '{slot}' has two sessions overlapping on the same day.")
+            out.append((d, start, end))
+    return out
 
 
 def _meetings(course: dict) -> list[tuple[str, int, int, str]]:
@@ -75,9 +88,21 @@ def _term(cur) -> str:
     return settings.get(cur, "current_term")
 
 
+def _counted(cur, user_id: str) -> dict[str, dict]:
+    """Per course, the attempt that counts: the latest one with a result (W/I attempts never replace an earlier result)."""
+    cur.execute("""SELECT DISTINCT ON (course_code) course_code, grade, term, attempt FROM course_history
+                   WHERE user_id=%s AND grade <> ALL(%s) ORDER BY course_code, attempt DESC""", (user_id, list(NOT_COUNTED)))
+    return {r["course_code"]: dict(r) for r in cur.fetchall()}
+
+
 def _passed(cur, user_id: str) -> set[str]:
-    cur.execute("SELECT course_code FROM course_history WHERE user_id=%s AND grade = ANY(%s)", (user_id, [*PASSING, PASS_NO_GRADE]))
-    return {r["course_code"] for r in cur.fetchall()}
+    return {c for c, r in _counted(cur, user_id).items() if r["grade"] in SATISFIED}
+
+
+def term_key(term: str | None) -> tuple:
+    """'Spring 2025' < 'Fall 2025' < 'Spring 2026'; unrecognised labels sort first."""
+    m = re.match(r"^\s*(spring|summer|fall)\s+(\d{4})\s*$", term or "", re.I)
+    return (int(m.group(2)), _SEASON[m.group(1).lower()]) if m else (0, 0)
 
 
 def _registered(cur, user_id: str, term: str) -> list[dict]:
@@ -121,7 +146,7 @@ def list_courses(actor: Actor, q: str | None = None, category: str | None = None
             where.append("NOT c.catalog_only")
         cur.execute(
             f"""SELECT c.course_code, c.title, c.credits, c.slot, c.lab_slot, c.category, c.domains, c.description,
-                       c.instructor, c.capacity, c.is_active, c.catalog_only, c.department,
+                       c.instructor, c.capacity, c.is_active, c.catalog_only, c.department, c.room, c.lab_room, c.offering_source,
                        (SELECT COUNT(*) FROM enrollments e WHERE e.course_code=c.course_code AND e.term=%s AND e.status='registered') AS seats_taken,
                        COALESCE((SELECT array_agg(p.prereq_code ORDER BY p.prereq_code) FROM course_prerequisites p WHERE p.course_code=c.course_code), '{{}}') AS prerequisites
                 FROM courses c {('WHERE ' + ' AND '.join(where)) if where else ''} ORDER BY c.course_code""", [term] + params)
@@ -139,13 +164,46 @@ def list_courses(actor: Actor, q: str | None = None, category: str | None = None
 
 
 def get_course(actor: Actor, code: str, student_id: str | None = None) -> dict:
+    """Course details: the catalogue entry (official where available) kept apart from this term's offering, plus the student's own record."""
     rows = [c for c in list_courses(actor, student_id=student_id, include_inactive=actor.has_scope("academic")) if c["course_code"] == (code or "").upper().strip()]
     if not rows:
         raise NotFound(f"Course '{code}' does not exist.")
     course = rows[0]
+    code = course["course_code"]
     course["prerequisite_chain"] = prerequisite_chain(code)["chain"]
     from .catalog_import import course_source
+    from . import knowledge
     course["official_source"] = course_source(code)
+    with db.tx() as cur:
+        cur.execute("""SELECT origin, lecture_hours, lab_hours, room, lab_room, offering_source, instructor_verified FROM courses WHERE course_code=%s""", (code,))
+        extra = dict(cur.fetchone())
+        cur.execute("""SELECT ap.code, ap.name, pc.semester, pc.prereq_text, t.name AS track FROM program_courses pc JOIN academic_programs ap USING (program_id)
+                       LEFT JOIN program_tracks t USING (track_id) WHERE pc.course_code=%s AND ap.status='active' ORDER BY ap.code, pc.semester""", (code,))
+        programmes = [dict(r) for r in cur.fetchall()]
+        sid = actor.resolve_student(student_id, "academic") if (actor.is_student or student_id) else None
+        mine = []
+        if sid:
+            cur.execute("SELECT grade, term, attempt FROM course_history WHERE user_id=%s AND course_code=%s ORDER BY attempt", (sid, code))
+            mine = [dict(r) for r in cur.fetchall()]
+            counted = _counted(cur, sid).get(code)
+            for m in mine:
+                m["counted"] = bool(counted) and counted["attempt"] == m["attempt"]
+        term = _term(cur)
+    # an official description is shown only when a current official document prints it for this code (not inherited from a superseded edition)
+    desc = course.get("description")
+    if desc and extra["origin"] == "official" and not knowledge.description_is_current(code, desc):
+        desc = None
+    course["description"] = desc
+    course.update({"lecture_hours": extra["lecture_hours"], "lab_hours": extra["lab_hours"], "programmes": programmes, "my_record": mine})
+    offered = not course["catalog_only"] and course["is_active"]
+    course["offering"] = {
+        "term": term, "offered": offered,
+        "instructor": course["instructor"] if offered else None,
+        "instructor_confirmed": bool(offered and course["instructor"] and extra["instructor_verified"]),
+        "meetings": [{"day": d, "start": _hm(st), "end": _hm(en), "kind": k} for d, st, en, k in _meetings(course)] if offered else [],
+        "room": extra["room"] if offered else None, "lab_room": extra["lab_room"] if offered else None,
+        "provisional": bool(offered and extra["offering_source"] != "registrar"),
+        "seats_left": course["seats_left"] if offered else None, "capacity": course["capacity"] if offered else None}
     return course
 
 
@@ -204,7 +262,7 @@ def timetable(actor: Actor, student_id: str | None = None, extra_course: str | N
         for c in courses:
             for d, s, e, kind in _meetings(c):
                 entries.append({"day": d, "start": _hm(s), "end": _hm(e), "kind": kind, "course_code": c["course_code"],
-                                "title": c["title"], "instructor": c.get("instructor")})
+                                "title": c["title"], "instructor": c.get("instructor"), "room": c.get("lab_room" if kind == "lab" else "room")})
         entries.sort(key=lambda x: (DAY_ORDER.index(x["day"]), x["start"]))
         return {"term": term, "student_id": sid, "entries": entries, "conflicts": conflicts,
                 "has_conflicts": bool(conflicts), "courses": [c["course_code"] for c in courses],
@@ -231,18 +289,36 @@ def my_registrations(actor: Actor, student_id: str | None = None) -> dict:
 
 
 def academic_record(actor: Actor, student_id: str | None = None) -> dict:
+    """Transcript with every attempt, term GPAs and the CGPA on the official scale (latest attempt counts; W/I/E/P not in the GPA)."""
     sid = actor.resolve_student(student_id, "academic")
     with db.tx() as cur:
-        cur.execute("""SELECT h.course_code, c.title, c.credits, h.grade, h.term FROM course_history h
-                       JOIN courses c USING (course_code) WHERE h.user_id=%s ORDER BY h.term NULLS LAST, h.course_code""", (sid,))
+        cur.execute("""SELECT h.course_code, c.title, c.credits, h.grade, h.term, h.attempt, h.source FROM course_history h
+                       JOIN courses c USING (course_code) WHERE h.user_id=%s""", (sid,))
         rows = [dict(r) for r in cur.fetchall()]
-        graded = [r for r in rows if r["grade"] in PASSING or r["grade"] == "F"]
-        pts = sum(PASSING.get(r["grade"], 0.0) * r["credits"] for r in graded)
-        creds = sum(r["credits"] for r in graded)
+        counted = _counted(cur, sid)
+        for r in rows:
+            r["counted"] = counted.get(r["course_code"], {}).get("attempt") == r["attempt"]
+            r["grade_points"] = GRADE_POINTS.get(r["grade"])
+            r["repeated"] = not r["counted"] and r["grade"] not in NOT_COUNTED
+        rows.sort(key=lambda r: (term_key(r["term"]), r["course_code"], r["attempt"]))
+        terms: dict[str, list[dict]] = {}
+        for r in rows:
+            terms.setdefault(r["term"] or "Earlier", []).append(r)
+        gpa_rows = [r for r in rows if r["counted"] and r["grade"] in GRADE_POINTS]
         cur.execute("SELECT program, current_semester, interests, allergies FROM student_profiles WHERE user_id=%s", (sid,))
         prof = cur.fetchone() or {}
-        return {"student_id": sid, "history": rows, "cgpa": round(pts / creds, 2) if creds else None,
-                "credits_earned": sum(r["credits"] for r in rows if r["grade"] in PASSING or r["grade"] == PASS_NO_GRADE), "profile": dict(prof)}
+        return {"student_id": sid, "history": rows, "cgpa": _gpa(gpa_rows),
+                "credits_earned": sum(r["credits"] for r in rows if r["counted"] and r["grade"] in SATISFIED),
+                "gpa_credits": sum(r["credits"] for r in gpa_rows),
+                "terms": [{"term": t, "gpa": _gpa([r for r in rs if r["grade"] in GRADE_POINTS]),
+                           "credits": sum(r["credits"] for r in rs if r["grade"] in GRADE_POINTS), "courses": rs} for t, rs in terms.items()],
+                "unofficial": any(r["source"] != "registrar" for r in rows),
+                "grading_scale": GRADE_POINTS, "profile": dict(prof)}
+
+
+def _gpa(rows: list[dict]) -> float | None:
+    creds = sum(r["credits"] for r in rows)
+    return round(sum(GRADE_POINTS[r["grade"]] * r["credits"] for r in rows) / creds, 2) if creds else None
 
 
 # ── Student writes ──────────────────────────────────────────
@@ -462,6 +538,12 @@ def _validate_course_fields(f: dict, creating: bool) -> dict:
         if f["category"] not in ("core", "elective", "math", "humanities", "science"):
             raise ValidationFailed("Category must be core, elective, math, humanities or science.")
         out["category"] = f["category"]
+    for key in ("room", "lab_room"):
+        if key in f:
+            v = (f.get(key) or "").strip() or None
+            if v and len(v) > 60:
+                raise ValidationFailed("Room names can be at most 60 characters.")
+            out[key] = v
     for key in ("instructor", "description", "domains"):
         if key in f:
             out[key] = (f.get(key) or "").strip() or None
@@ -486,6 +568,9 @@ def create_course(actor: Actor, course_code: str, title: str, credits: int, prer
         cur.execute("SELECT 1 FROM courses WHERE course_code=%s", (f["course_code"],))
         if cur.fetchone():
             raise Conflict(f"Course {f['course_code']} already exists.")
+        if f.get("slot") or f.get("lab_slot"):
+            f["offering_source"] = "registrar"          # created by the academic office
+        f["instructor_verified"] = bool(f.get("instructor"))
         cols = list(f)
         cur.execute(f"INSERT INTO courses ({','.join(cols)}) VALUES ({','.join(['%s'] * len(cols))})", [f[c] for c in cols])
         _set_prereqs(cur, f["course_code"], prerequisites or [])
@@ -516,6 +601,10 @@ def update_course(actor: Actor, course_code: str, prerequisites: list[str] | Non
             taken = _seats_taken(cur, code, _term(cur))
             if f["capacity"] < taken:
                 raise RuleViolation(f"Capacity cannot be lower than the {taken} students already registered.")
+        if any(k in f for k in ("slot", "lab_slot", "room", "lab_room")):
+            f["offering_source"] = "registrar"           # entered by the academic office: no longer a generated/provisional schedule
+        if "instructor" in f:
+            f["instructor_verified"] = bool(f["instructor"])
         if f:
             cur.execute(f"UPDATE courses SET {','.join(k + '=%s' for k in f)} WHERE course_code=%s", [*f.values(), code])
         if prerequisites is not None:
@@ -558,22 +647,38 @@ def course_students(actor: Actor, course_code: str) -> list[dict]:
 
 @op("course.record_grade", "user", "student_id")
 def set_course_history(actor: Actor, student_id: str, course_code: str, grade: str | None, term: str | None = None) -> dict:
-    """Registrar function: record (or remove, with grade=None) a completed course for a student."""
+    """Registrar function. A grade for a new term is a new attempt (repeats stay on the transcript; the latest counts);
+    a grade for an existing term corrects that attempt; grade=None removes that term's attempt (or every attempt when no term is given)."""
     actor.require_scope("academic")
     grade = grade.strip().upper() if grade else None
-    if grade is not None and grade not in PASSING and grade not in ("F", "W", "I"):
-        raise ValidationFailed("Grade must be one of A+, A, A-, B+, B, B-, C+, C, C-, D, F, W, I.")
+    term = (term or "").strip() or None
+    if grade is not None and grade not in GRADES:
+        raise ValidationFailed("Grade must be one of " + ", ".join(GRADES) + ".")
     with db.tx() as cur:
         _check_student(cur, student_id)
         course = _course(cur, course_code)
+        code = course["course_code"]
+        cur.execute("SELECT attempt, term FROM course_history WHERE user_id=%s AND course_code=%s ORDER BY attempt FOR UPDATE", (student_id, code))
+        attempts = [dict(r) for r in cur.fetchall()]
+        same_term = next((a for a in attempts if term and a["term"] == term), None)
         if grade is None:
-            cur.execute("DELETE FROM course_history WHERE user_id=%s AND course_code=%s", (student_id, course["course_code"]))
+            if term:
+                cur.execute("DELETE FROM course_history WHERE user_id=%s AND course_code=%s AND term=%s", (student_id, code, term))
+            else:
+                cur.execute("DELETE FROM course_history WHERE user_id=%s AND course_code=%s", (student_id, code))
+            attempt = None
+        elif same_term or (attempts and term is None):
+            attempt = (same_term or attempts[-1])["attempt"]
+            cur.execute("""UPDATE course_history SET grade=%s, term=COALESCE(%s, term), source='registrar', recorded_at=now()
+                           WHERE user_id=%s AND course_code=%s AND attempt=%s""", (grade, term, student_id, code, attempt))
         else:
-            cur.execute("""INSERT INTO course_history (user_id, course_code, grade, term) VALUES (%s,%s,%s,%s)
-                           ON CONFLICT (user_id, course_code) DO UPDATE SET grade=EXCLUDED.grade, term=EXCLUDED.term""",
-                        (student_id, course["course_code"], grade, term))
-        audit.log(cur, actor, "course.record_grade", "user", student_id, detail={"course": course["course_code"], "grade": grade})
-    return {"ok": True, "student_id": student_id, "course_code": course["course_code"], "grade": grade}
+            attempt = (attempts[-1]["attempt"] + 1) if attempts else 1
+            if attempt > 9:
+                raise RuleViolation("A course cannot have more than nine recorded attempts.")
+            cur.execute("INSERT INTO course_history (user_id, course_code, grade, term, attempt, source) VALUES (%s,%s,%s,%s,%s,'registrar')",
+                        (student_id, code, grade, term, attempt))
+        audit.log(cur, actor, "course.record_grade", "user", student_id, detail={"course": code, "grade": grade, "term": term, "attempt": attempt})
+    return {"ok": True, "student_id": student_id, "course_code": code, "grade": grade, "term": term, "attempt": attempt}
 
 
 def search_students(actor: Actor, q: str = "") -> list[dict]:

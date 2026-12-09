@@ -140,3 +140,7 @@ textarea{min-height:70px;resize:vertical} .field{margin-bottom:12px} .form-grid{
 .force-wrap{min-height:100vh;display:grid;place-items:center;padding:20px;background:linear-gradient(135deg,#eef0ff,#f7fbff)} .force-card{max-width:480px;width:100%;background:#fff;border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);padding:26px}
 .ask-answer p{margin:0 0 8px;line-height:1.55} .ask-answer ul{margin:4px 0 8px 18px} .ask-answer a{text-decoration:underline;text-underline-offset:2px}
 .ask-sources{margin-top:6px} .ask-sources summary{cursor:pointer;width:max-content} .ask-sources ul{margin:6px 0 0 18px;padding:0}
+.course-details h3{margin:16px 0 6px;font-size:14px} .kvs{display:grid;gap:4px;margin:6px 0} .kv{display:grid;grid-template-columns:120px 1fr;gap:10px}
+ul.plain{margin:4px 0 0 18px;padding:0} @media (max-width:640px){.kv{grid-template-columns:1fr;gap:0}}
+.record-term table{table-layout:fixed;width:100%} .record-term th:nth-child(1){width:96px} .record-term th:nth-child(3){width:80px} .record-term th:nth-child(4){width:130px}
+@media (max-width:640px){.record-term th:nth-child(1){width:70px}.record-term th:nth-child(3){width:56px}.record-term th:nth-child(4){width:96px}}

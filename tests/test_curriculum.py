@@ -1,4 +1,6 @@
 """Prospectus 2025 plan parser (verbatim excerpts) and the curriculum import service (idempotence, supersession, no overwrite of seeded courses)."""
+import re
+
 import pytest
 
 from app import db
@@ -124,12 +126,12 @@ def imported(actors, ingested):
     curriculum.import_prospectus_2025(actors["acad"])
     yield
     with db.tx() as cur:
-        cur.execute("DELETE FROM student_course_progress"); cur.execute("DELETE FROM course_history WHERE term='Demo assumption'")
+        cur.execute("DELETE FROM student_course_progress"); cur.execute("DELETE FROM course_history WHERE source='synthetic'")
         cur.execute("UPDATE student_profiles SET program_id=NULL, is_demo=FALSE")
         cur.execute("DELETE FROM course_history WHERE course_code IN (SELECT course_code FROM courses WHERE origin='official')")
 
 
-def test_demo_initialisation_is_explicit_idempotent_and_never_invents_grades(actors, imported):
+def test_demo_initialisation_is_explicit_idempotent_and_marks_synthetic_grades(actors, imported):
     from app.services import courses
     with db.tx() as cur:
         cur.execute("UPDATE student_profiles SET current_semester=2 WHERE user_id='2024668'")
@@ -143,12 +145,14 @@ def test_demo_initialisation_is_explicit_idempotent_and_never_invents_grades(act
     hist = {h["course_code"]: h for h in db.query("SELECT * FROM course_history WHERE user_id='2024668'")}
     assert hist["CS101"]["grade"] == "A" and hist["CS101"]["term"] == "Fall 2025"                     # verified transcript untouched
     assert hist["MT101"]["grade"] == "B"                                                              # a seeded transcript row is never replaced
-    assert any(h["grade"] == "P" and h["term"] == "Demo assumption" for h in hist.values())            # marker, not an invented letter grade
+    generated = [h for h in hist.values() if h["source"] == "synthetic"]                               # generated rows are labelled as synthetic
+    assert generated and all(h["grade"] in courses.GRADES and h["grade"] != "P" and re.match(r"(Spring|Fall) \d{4}$", h["term"]) for h in generated)
+    assert hist["CS101"]["source"] == "registrar" and hist["MT101"]["source"] == "seed"
     assert curriculum.init_demo_progress(actors["acad"], ["2024668"], "BSAI")["students"][0]["newly_marked_passed"] == 0     # idempotent
     assert db.query_one("SELECT is_demo FROM student_profiles WHERE user_id='2024405'")["is_demo"] is False                   # others untouched
     assert db.query_one("SELECT COUNT(*) AS n FROM enrollments WHERE user_id='2024668'")["n"] == 0                            # nothing was registered / timetabled
     rec = courses.academic_record(actors["s2"])
-    assert rec["cgpa"] is not None and all(h["grade"] != "P" or h["term"] == "Demo assumption" for h in rec["history"])
+    assert rec["cgpa"] is not None and rec["unofficial"] is True
     pr = curriculum.degree_progress(actors["s2"])
     assert pr["program"]["code"] == "BSAI" and pr["credits"]["completed"] > 0 and pr["demo_assumption"] is True
     statuses = {c["course_code"]: c["status"] for s in pr["semesters"] for c in s["courses"] if c["course_code"]}

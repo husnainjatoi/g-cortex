@@ -126,7 +126,7 @@ if (scenario === 'student_planner') {
   check('own_programme_selected', (await p.evaluate(() => document.querySelector('#degree-programme').selectedOptions[0].textContent)) === X.own_programme);
   const t = await text('.content');
   check('shows_semesters_and_status', /Semester 1/.test(t) && /completed/.test(t) && /in progress/.test(t) && !TECH.test(t), t.slice(0, 900));
-  check('demo_assumption_disclosed', /Demo account/.test(t));
+  check('demo_assumption_disclosed', /sample records, not an official transcript/.test(t));
   check('source_cited', /Undergraduate Prospectus 2025/.test(t) && /page \d+/.test(t));
   await p.select('#degree-programme', X.other_code); await sleep(1400);
   const t2 = await text('.content');

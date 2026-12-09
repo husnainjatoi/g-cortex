@@ -36,3 +36,14 @@ editions keeps its provenance in each. It is idempotent (some development databa
 `DELETE FROM knowledge_chunks a USING knowledge_chunks b WHERE a.content_hash=b.content_hash AND a.chunk_id>b.chunk_id;`
 then `ALTER TABLE knowledge_chunks DROP CONSTRAINT knowledge_chunks_source_id_content_hash_key; ALTER TABLE knowledge_chunks ADD UNIQUE (content_hash);`
 and restore `ON CONFLICT (content_hash)` in `app/services/knowledge.py`. Answers are composed at request time, so no other data changes.
+
+## 013 (academic records)
+**013** adds `course_history.attempt` (primary key becomes `(user_id, course_code, attempt)`), `source` (`registrar`/`seed`/`synthetic`),
+`recorded_at` and a CHECK on the official grade list; widens `courses.slot/lab_slot` to 60 characters and adds `room`, `lab_room`,
+`offering_source`, `instructor_verified`. Take a dump first. Generated data can be removed without touching anything else:
+`python -m app.cli synthetic-offerings <PROGRAMME> --semesters ... --clear` and `DELETE FROM course_history WHERE source='synthetic'`.
+To undo the schema: keep only the latest attempt (`DELETE FROM course_history a USING course_history b WHERE a.user_id=b.user_id AND
+a.course_code=b.course_code AND a.attempt<b.attempt;`), then `ALTER TABLE course_history DROP CONSTRAINT course_history_pkey,
+DROP CONSTRAINT course_history_grade_check, DROP COLUMN attempt, DROP COLUMN source, DROP COLUMN recorded_at; ALTER TABLE course_history
+ADD PRIMARY KEY (user_id, course_code);` and `ALTER TABLE courses DROP COLUMN room, DROP COLUMN lab_room, DROP COLUMN offering_source,
+DROP COLUMN instructor_verified;` (shorten the slot columns only if no value exceeds 30 characters).

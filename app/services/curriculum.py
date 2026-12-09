@@ -409,8 +409,8 @@ def degree_progress(actor: Actor, student_id: str | None = None, program_code: s
 
 @op("curriculum.init_demo_progress", "user", "student_ids")
 def init_demo_progress(actor: Actor, student_ids: list[str], program_code: str | None = None, track: str | None = None) -> dict:
-    """Repeatable, idempotent initialisation for EXPLICITLY designated demo/seed students: every earlier semester of their programme is marked passed
-    (grade 'P', term 'Demo assumption': no letter grade is invented) and the current semester is marked in progress. Existing transcript rows are never changed,
+    """Repeatable, idempotent initialisation for EXPLICITLY designated test students: every earlier semester of their programme gets a synthetic
+    record (source='synthetic', realistic letter grades from app.seed_academic) and the current semester is marked in progress. Existing transcript rows are never changed,
     nothing is registered or timetabled, and accounts that are not listed are untouched."""
     actor.require_scope("academic")
     if not student_ids:
@@ -429,13 +429,16 @@ def init_demo_progress(actor: Actor, student_ids: list[str], program_code: str |
             done = prog = 0
             for r in rows:
                 if r["semester"] < sem and r["course_code"] and r["kind"] == "course":
-                    cur.execute("INSERT INTO course_history (user_id, course_code, grade, term) VALUES (%s,%s,'P','Demo assumption') ON CONFLICT (user_id, course_code) DO NOTHING", (sid, r["course_code"]))
+                    cur.execute("""INSERT INTO course_history (user_id, course_code, grade, term, source) VALUES (%s,%s,'P','Demo assumption','synthetic')
+                                   ON CONFLICT (user_id, course_code, attempt) DO NOTHING""", (sid, r["course_code"]))
                     done += cur.rowcount
                 elif r["semester"] == sem:
                     cur.execute("INSERT INTO student_course_progress (user_id, program_course_id) VALUES (%s,%s) ON CONFLICT DO NOTHING", (sid, r["id"]))
                     prog += cur.rowcount
             report.append({"student_id": sid, "program": p["code"], "current_semester": sem, "newly_marked_passed": done, "newly_marked_in_progress": prog})
         audit.log(cur, actor, "curriculum.init_demo_progress", "user", ",".join(student_ids), detail={"report": report})
+    from app import seed_academic          # the generated rows get realistic letter grades and terms, still marked source='synthetic'
+    seed_academic.assign_synthetic_grades(actor, student_ids)
     return {"ok": True, "students": report}
 
 

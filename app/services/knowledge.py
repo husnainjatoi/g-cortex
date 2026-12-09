@@ -322,6 +322,10 @@ def _described_in_active_document(code: str, snippet: str) -> bool:
                            AND lower(full_text) ~ %s LIMIT 1""", (pattern,)) is not None
 
 
+def description_is_current(code: str, description: str) -> bool:
+    return _described_in_active_document(code, re.sub(r"\s+", " ", description or "").strip()[:80])
+
+
 def _course_evidence(codes: list[str]) -> list[dict]:
     out = []
     rows = db.query("""SELECT c.course_code, c.description, c.origin, cs.official_title, cs.official_credits, cs.official_prereq_text, cs.prereq_status,
