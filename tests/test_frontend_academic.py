@@ -21,8 +21,8 @@ def block(actors):
     with db.tx() as cur:
         for code, title, cr, lec, lab in (("ZZ101", "Programming Basics", 3, 3, 0), ("ZZ201", "Data Structures", 3, 3, 0), ("ZZ201L", "Data Structures Lab", 1, 0, 3),
                                           ("ZZ202", "Digital Logic", 3, 3, 0), ("ZZ203", "Communication Skills", 2, 2, 0), ("ZZ204", "Discrete Mathematics", 3, 3, 0)):
-            cur.execute("""INSERT INTO courses (course_code, title, credits, catalog_only, origin, capacity, lecture_hours, lab_hours)
-                           VALUES (%s,%s,%s,TRUE,'official',0,%s,%s)""", (code, title, cr, lec, lab))
+            cur.execute("""INSERT INTO courses (course_code, department, title, credits, catalog_only, origin, capacity, lecture_hours, lab_hours)
+                           VALUES (%s,'Faculty of Computer Science and Engineering',%s,%s,TRUE,'official',0,%s,%s)""", (code, title, cr, lec, lab))
         cur.execute("INSERT INTO course_prerequisites (course_code, prereq_code) VALUES ('ZZ201','ZZ101')")
         cur.execute("INSERT INTO academic_programs (code, name, plan_status) VALUES ('ZZE','BS Zeta Engineering','parsed') RETURNING program_id")
         pid = cur.fetchone()["program_id"]

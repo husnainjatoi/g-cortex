@@ -6,6 +6,14 @@ const DAYS = ['M', 'T', 'W', 'Th', 'F', 'Sa'];
 const DAYN = { M: 'Mon', T: 'Tue', W: 'Wed', Th: 'Thu', F: 'Fri', Sa: 'Sat' };
 const gradeTone = (g) => (g === 'F' ? 'bad' : ['W', 'I'].includes(g) ? 'mute' : ['D', 'D+', 'C-'].includes(g) ? 'warn' : 'ok');
 // [{day,start,end,kind}] -> "Mon, Wed, Fri 09:00–10:00 · Lecture Room 2" (sessions at different times are listed separately)
+// lab line: the course's own lab sessions or those of its separate lab course (CS221 -> CS221L), with the laboratory
+function labText(o) {
+  const lc = o.lab_course;
+  const when = meetingText(o.meetings, 'lab', o.lab_room);
+  if (when) return lc ? `${lc.course_code} · ${when}` : when;
+  if (!o.lab_room) return null;
+  return lc ? `${lc.course_code} · ${o.lab_room}` : o.lab_room;
+}
 function meetingText(meetings, kind, room) {
   const groups = new Map();
   meetings.filter(m => m.kind === kind).forEach(m => { const k = `${m.start}–${m.end}`; groups.set(k, [...(groups.get(k) || []), DAYN[m.day] || m.day]); });
@@ -35,7 +43,7 @@ async function catalog(ctx) {
   async function load() {
     const rows = await api.get('/api/courses' + qs({ q: q.value, category: cat.value, offered_only: scope.value }));
     clear(out).append(table([
-      { label: 'Code', render: r => h('b', null, r.course_code) }, { label: 'Title', key: 'title' }, { label: 'Cr', key: 'credits' },
+      { label: 'Code', render: r => h('b', null, r.course_code) }, { label: 'Title', render: r => h('div', null, r.title, r.description ? h('div', { class: 'desc-clamp small muted' }, r.description) : null) }, { label: 'Cr', key: 'credits' },
       { label: 'Timetable', render: r => h('span', null, r.slot || '—', r.lab_slot ? h('div', { class: 'small muted' }, `Lab: ${r.lab_slot}`) : null) },
       { label: 'Prerequisites', render: r => (r.prerequisites.length ? r.prerequisites.join(', ') : 'None') },
       { label: 'Seats', render: r => `${r.seats_left}/${r.capacity}` },
@@ -66,11 +74,12 @@ async function catalog(ctx) {
       h('div', { class: 'kvs' }, line('Credit hours', `${c.credits}${hours ? ` (${hours} per week)` : ''}`), line('Department', c.department), line('Category', c.category)),
       c.description ? h('p', null, c.description) : null,
       h('h3', null, `This term · ${o.term}`),
-      o.offered ? h('div', { class: 'kvs' },
-        line('Lecture', meetingText(o.meetings, 'lecture', o.room)), line('Lab', meetingText(o.meetings, 'lab', o.lab_room)),
-        line('Instructor', o.instructor || 'To be announced'), line('Seats', `${o.seats_left} of ${o.capacity} left`),
-        o.provisional ? h('p', { class: 'small muted' }, 'Timetable and rooms are provisional until confirmed by the Academic Office.') : null)
-        : h('p', { class: 'muted' }, 'Not offered this term.'),
+      o.offered ? null : h('p', { class: 'muted' }, 'Not offered this term.'),
+      h('div', { class: 'kvs' },
+        line('Instructor', o.instructor),
+        line('Lecture', o.offered ? meetingText(o.meetings, 'lecture', o.room) : o.room),
+        line('Lab', labText(o)),
+        o.offered ? line('Seats', `${o.seats_left} of ${o.capacity} left`) : null),
       h('h3', null, 'Prerequisites'), c.prerequisite_chain.length ? chain(c.prerequisite_chain) : h('p', { class: 'muted' }, 'None.'),
       c.student_status === 'blocked_prerequisites' ? h('div', { class: 'alert warn' }, `You still need: ${c.missing_prerequisites.join(', ')}`) : null,
       c.programmes.length ? [h('h3', null, 'In degree plans'), h('ul', { class: 'plain' }, c.programmes.map(p => h('li', null, `${p.name}${p.track ? ` (${p.track})` : ''} — semester ${p.semester}`)))] : null,

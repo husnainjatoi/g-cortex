@@ -30,8 +30,9 @@ await p.evaluate(() => [...document.querySelectorAll('.content table tbody tr')]
 await p.waitForSelector('.modal .course-details', { timeout: 10000 }); await sleep(300);
 const d = await p.evaluate(() => document.querySelector('.modal').innerText);
 check('details_sections', /This term · Fall 2026/.test(d) && /Prerequisites/.test(d) && /In degree plans/.test(d) && /Your record/.test(d), d);
-check('details_schedule_and_room', /Lecture\s+(Mon|Tue|Wed|Thu|Fri)[^\n]*\d\d:\d\d–\d\d:\d\d · Lecture Room \d/.test(d), d);
-check('details_instructor_not_invented', /Instructor\s+To be announced/.test(d) && /provisional/.test(d), d);
+check('details_schedule_and_room', /Lecture\s+(Mon|Tue|Wed|Thu|Fri)[^\n]*\d\d:\d\d–\d\d:\d\d · FCSE LH-\d/.test(d), d);
+check('details_complete', /Instructor\s+(Dr\.|Mr\.|Ms\.) [A-Z][a-z]+ [A-Z]/.test(d) && /Lab\s+ZZ201L · (Mon|Tue|Wed|Thu|Fri)/.test(d) && !/provisional|To be announced/.test(d), d);
+check('details_description', /Data Structures is a 3-credit-hour/.test(d), d);
 check('details_repeat_shown', /not counted \(repeated\)/.test(d), d);
 check('details_programme', /BS Zeta Engineering — semester 3/.test(d), d);
 check('details_clean', !TECH.test(d) && !/retrieved/i.test(d), d);
@@ -42,7 +43,7 @@ await p.evaluate(() => document.querySelector('.modal .x').click()); await sleep
 await tab('Timetable', () => document.querySelector('.tt') || document.querySelector('.content .card.empty'));
 const tt = await p.evaluate(() => ({ text: document.querySelector('.content').innerText, events: document.querySelectorAll('.tt .ev').length, clash: document.querySelectorAll('.tt .ev.clash').length }));
 check('timetable_no_clash', /No clashes/.test(tt.text) && tt.clash === 0 && tt.events >= 6, tt);
-check('timetable_rooms', /Lecture Room \d|Computing Lab \d/.test(tt.text), tt.text.slice(0, 300));
+check('timetable_rooms', /FCSE LH-\d/.test(tt.text) && /Laboratory|Lab/.test(tt.text), tt.text.slice(0, 300));
 await shot('timetable');
 
 // Academic record by term

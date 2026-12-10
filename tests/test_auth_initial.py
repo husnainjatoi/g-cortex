@@ -1,11 +1,17 @@
-"""Initial-credential policy: DOB / admin bootstrap passwords, mandatory first-login change (enforced server-side), rate limiting, friendly errors."""
+"""Initial-credential policy (owner decision 2026-12-10): random temporary passwords for students and faculty, shown once; admin bootstrap
+password; mandatory first-login change (enforced server-side); session rotation; rate limiting; friendly errors."""
+import os
+import re
+
 import pytest
 from fastapi.testclient import TestClient
 
-from app import db
+from app import config, db
 from app.services import auth
-from app.services.errors import ValidationFailed
+from app.services.errors import Forbidden, ValidationFailed
 from tests.conftest import PASSWORD
+
+TEMP = {}
 
 
 @pytest.fixture(scope="module")
@@ -20,10 +26,12 @@ def client(app, raise_exc=True):
 
 @pytest.fixture
 def new_accounts(actors):
-    """A student (DOB 2000-01-23), a faculty member (DOB 1980-07-04) and an administrator, all on initial credentials."""
-    auth.create_user(actors["super"], user_id="INI001", full_name="Initial Student", email="ini1@giki.edu.pk", role="student", date_of_birth="2000-01-23", use_initial_password=True)
-    auth.create_user(actors["super"], user_id="INIF01", full_name="Initial Faculty", email="inif@giki.edu.pk", role="faculty", date_of_birth="1980-07-04", use_initial_password=True)
-    auth.create_user(actors["super"], user_id="INIA01", full_name="Initial Admin", email="inia@giki.edu.pk", role="admin", scopes=["super"], use_initial_password=True)
+    """A student, a faculty member (random temporary passwords) and an administrator (bootstrap password), all on initial credentials."""
+    s = auth.create_user(actors["super"], user_id="INI001", full_name="Initial Student", email="ini1@giki.edu.pk", role="student", date_of_birth="2000-01-23", use_initial_password=True)
+    f = auth.create_user(actors["super"], user_id="INIF01", full_name="Initial Faculty", email="inif@giki.edu.pk", role="faculty", use_initial_password=True)
+    a = auth.create_user(actors["super"], user_id="INIA01", full_name="Initial Admin", email="inia@giki.edu.pk", role="admin", scopes=["super"], use_initial_password=True)
+    TEMP.update({"ini1@giki.edu.pk": s["temporary_password"], "inif@giki.edu.pk": f["temporary_password"], "inia@giki.edu.pk": config.ADMIN_INITIAL_PASSWORD})
+    assert "temporary_password" not in a                                  # administrators use the bootstrap credential, nothing is generated
     yield
     with db.tx() as cur:
         for u in ("INI001", "INIF01", "INIA01"):
@@ -32,17 +40,25 @@ def new_accounts(actors):
             cur.execute("DELETE FROM admin_scopes WHERE user_id=%s", (u,)); cur.execute("DELETE FROM users WHERE user_id=%s", (u,))
 
 
-def test_initial_password_rules():
-    assert auth.initial_password_for("student", "2000-01-23") == "20000123"
-    assert auth.initial_password_for("faculty", "1975-12-05") == "19751205"
-    assert auth.initial_password_for("admin", None) == "admin123"
-    assert auth.initial_password_for("student", None) is None and auth.initial_password_for("student", "not-a-date") is None   # no universal fallback
+def test_temporary_passwords_are_random_unique_and_not_personal(new_accounts):
+    many = {auth.generate_initial_password() for _ in range(300)}
+    assert len(many) == 300
+    for pw in list(many)[:50]:
+        assert len(pw) == 12 and re.search(r"[a-z]", pw) and re.search(r"[A-Z]", pw) and re.search(r"\d", pw)
+        assert not set(pw) & set("0O1lI")                                   # unambiguous when read from the screen
+        auth.validate_password_strength(pw)
+    assert TEMP["ini1@giki.edu.pk"] != TEMP["inif@giki.edu.pk"]
+    for derived in ("20000123", "INI001", "ini1", "2000-01-23"):            # nothing derived from DOB, ID or email
+        assert derived not in TEMP["ini1@giki.edu.pk"]
+    assert auth.initial_password_for("student", "2000-01-23") is None and auth.initial_password_for("admin") == config.ADMIN_INITIAL_PASSWORD
+    stored = db.query_one("SELECT password_hash FROM users WHERE user_id='INI001'")["password_hash"]
+    assert stored.startswith("scrypt$") and TEMP["ini1@giki.edu.pk"] not in stored
 
 
-@pytest.mark.parametrize("email,initial", [("ini1@giki.edu.pk", "20000123"), ("inif@giki.edu.pk", "19800704"), ("inia@giki.edu.pk", "admin123")])
-def test_first_login_with_initial_credentials_forces_change(app, new_accounts, email, initial):
+@pytest.mark.parametrize("email", ["ini1@giki.edu.pk", "inif@giki.edu.pk", "inia@giki.edu.pk"])
+def test_first_login_with_initial_credentials_forces_change(app, new_accounts, email):
     c = client(app)
-    me = c.post("/api/auth/login", json={"email": email, "password": initial}).json()
+    me = c.post("/api/auth/login", json={"email": email, "password": TEMP[email]}).json()
     assert me["must_change_password"] is True
     # EVERY API except logout / me / change-password is refused server-side while the initial password is in use
     for method, path, body in [("get", "/api/portal/dashboard", None), ("get", "/api/courses", None), ("get", "/api/mess/me/bill", None), ("get", "/api/req/venues", None),
@@ -55,73 +71,116 @@ def test_first_login_with_initial_credentials_forces_change(app, new_accounts, e
 
 
 def test_password_change_validation_and_success(app, new_accounts):
+    temp = TEMP["ini1@giki.edu.pk"]
     c = client(app)
-    c.post("/api/auth/login", json={"email": "ini1@giki.edu.pk", "password": "20000123"})
+    c.post("/api/auth/login", json={"email": "ini1@giki.edu.pk", "password": temp})
     def attempt(cur, new, conf=None):
         return c.post("/api/auth/change-password", json={"current_password": cur, "new_password": new, "confirm_password": conf if conf is not None else new})
     assert attempt("wrong-one-1", "Fresh-pass-77").status_code == 403
-    r = attempt("20000123", "Fresh-pass-77", "Different-pass-1"); assert r.status_code == 422 and "do not match" in r.json()["detail"]
-    r = attempt("20000123", "short1"); assert r.status_code == 422 and "at least 8" in r.json()["detail"]
-    r = attempt("20000123", "onlyletters"); assert r.status_code == 422
-    r = attempt("20000123", "20000123"); assert r.status_code == 422
-    r = attempt("20000123", "Fresh-pass-77")
+    r = attempt(temp, "Fresh-pass-77", "Different-pass-1"); assert r.status_code == 422 and "do not match" in r.json()["detail"]
+    r = attempt(temp, "short1"); assert r.status_code == 422 and "at least 8" in r.json()["detail"]
+    r = attempt(temp, "onlyletters"); assert r.status_code == 422
+    r = attempt(temp, temp); assert r.status_code == 422                                         # the temporary password cannot be kept
+    r = attempt(temp, "Fresh-pass-77")
     assert r.status_code == 200 and r.json()["must_change_password"] is False
-    assert c.get("/api/portal/dashboard").status_code == 200                                      # normal access now allowed with the rotated session
-    # the old default credential is rejected, the new one works and is no longer flagged
-    assert client(app).post("/api/auth/login", json={"email": "ini1@giki.edu.pk", "password": "20000123"}).status_code == 401
+    assert c.get("/api/portal/dashboard").status_code == 200                                      # normal access with the rotated session
+    assert client(app).post("/api/auth/login", json={"email": "ini1@giki.edu.pk", "password": temp}).status_code == 401
     ok = client(app).post("/api/auth/login", json={"email": "ini1@giki.edu.pk", "password": "Fresh-pass-77"})
     assert ok.status_code == 200 and ok.json()["must_change_password"] is False
     row = db.query_one("SELECT password_hash, must_change_password FROM users WHERE user_id='INI001'")
     assert row["password_hash"].startswith("scrypt$") and "Fresh-pass-77" not in row["password_hash"] and row["must_change_password"] is False
-    # initial default password is not reusable even when it is the *current* credential of an admin
-    a = client(app); a.post("/api/auth/login", json={"email": "inia@giki.edu.pk", "password": "admin123"})
-    r = a.post("/api/auth/change-password", json={"current_password": "admin123", "new_password": "admin123", "confirm_password": "admin123"}); assert r.status_code == 422
-    assert a.post("/api/auth/change-password", json={"current_password": "admin123", "new_password": "Admin-new-pass-5", "confirm_password": "Admin-new-pass-5"}).status_code == 200
+    # the administrator bootstrap password is not reusable either
+    a = client(app); a.post("/api/auth/login", json={"email": "inia@giki.edu.pk", "password": config.ADMIN_INITIAL_PASSWORD})
+    bad = config.ADMIN_INITIAL_PASSWORD
+    assert a.post("/api/auth/change-password", json={"current_password": bad, "new_password": bad, "confirm_password": bad}).status_code == 422
+    assert a.post("/api/auth/change-password", json={"current_password": bad, "new_password": "Admin-new-pass-5", "confirm_password": "Admin-new-pass-5"}).status_code == 200
     assert a.get("/api/admin/users").status_code == 200
 
 
 def test_old_sessions_are_revoked_on_password_change(app, new_accounts):
+    temp = TEMP["inif@giki.edu.pk"]
     first, second = client(app), client(app)
-    first.post("/api/auth/login", json={"email": "inif@giki.edu.pk", "password": "19800704"}); second.post("/api/auth/login", json={"email": "inif@giki.edu.pk", "password": "19800704"})
-    assert first.post("/api/auth/change-password", json={"current_password": "19800704", "new_password": "Faculty-new-9", "confirm_password": "Faculty-new-9"}).status_code == 200
+    first.post("/api/auth/login", json={"email": "inif@giki.edu.pk", "password": temp}); second.post("/api/auth/login", json={"email": "inif@giki.edu.pk", "password": temp})
+    assert first.post("/api/auth/change-password", json={"current_password": temp, "new_password": "Faculty-new-9", "confirm_password": "Faculty-new-9"}).status_code == 200
     assert second.get("/api/auth/me").status_code == 401                                           # other session rotated out
 
 
-def test_no_password_material_in_audit_or_responses(app, new_accounts):
+def test_no_password_material_in_audit_or_responses(app, new_accounts, actors):
+    temp = TEMP["ini1@giki.edu.pk"]
     c = client(app)
-    r = c.post("/api/auth/login", json={"email": "ini1@giki.edu.pk", "password": "20000123"})
-    c.post("/api/auth/change-password", json={"current_password": "20000123", "new_password": "Fresh-pass-77", "confirm_password": "Fresh-pass-77"})
-    blob = str(r.json()) + str(db.query("SELECT detail, entity_id FROM audit_log WHERE actor_id='INI001' OR entity_id='INI001'"))
-    for secret in ("20000123", "Fresh-pass-77", "admin123"):
+    r = c.post("/api/auth/login", json={"email": "ini1@giki.edu.pk", "password": temp})
+    c.post("/api/auth/change-password", json={"current_password": temp, "new_password": "Fresh-pass-77", "confirm_password": "Fresh-pass-77"})
+    reset = auth.provision_initial_password(actors["super"], "INIF01")["temporary_password"]
+    blob = str(r.json()) + str(db.query("SELECT detail, entity_id FROM audit_log WHERE actor_id IN ('INI001','INIF01','ADMIN01') OR entity_id IN ('INI001','INIF01')"))
+    blob += str(auth.list_users(actors["super"])) + str(auth.get_user(actors["super"], "INIF01"))
+    for secret in (temp, "Fresh-pass-77", reset, config.ADMIN_INITIAL_PASSWORD):
         assert secret not in blob
+    assert "password_hash" not in blob and "scrypt$" not in blob                                  # stored passwords can never be retrieved
 
 
-def test_missing_or_invalid_dob_never_gets_a_fallback_password(actors):
-    auth.create_user(actors["super"], user_id="NODOB1", full_name="No Dob", email="nodob@giki.edu.pk", role="student", use_initial_password=True)
+def test_reset_issues_a_new_random_password_once(app, new_accounts, actors):
+    c = client(app)
+    c.post("/api/auth/login", json={"email": "inif@giki.edu.pk", "password": TEMP["inif@giki.edu.pk"]})
+    with db.tx() as cur:
+        cur.execute("UPDATE users SET failed_logins=5, locked_until=now() + interval '1 hour' WHERE user_id='INIF01'")
+    first = auth.provision_initial_password(actors["super"], "INIF01")
+    assert set(first) == {"user_id", "full_name", "email", "role", "temporary_password"} and first["temporary_password"] != TEMP["inif@giki.edu.pk"]
+    assert c.get("/api/auth/me").status_code == 401                                                # signed out everywhere
+    row = db.query_one("SELECT must_change_password, failed_logins, locked_until FROM users WHERE user_id='INIF01'")
+    assert row["must_change_password"] is True and row["failed_logins"] == 0 and row["locked_until"] is None
+    second = auth.provision_initial_password(actors["super"], "INIF01")["temporary_password"]
+    assert auth.login("inif@giki.edu.pk", second)[2] is True                                       # the latest one works and must be changed
+    with pytest.raises(Exception):
+        auth.login("inif@giki.edu.pk", first["temporary_password"])                                 # the previous one no longer does
+
+
+def test_provisioning_never_touches_administrators_or_the_caller(actors, new_accounts):
+    admin_hash = db.query_one("SELECT password_hash FROM users WHERE user_id='ADMIN01'")["password_hash"]
+    with pytest.raises(ValidationFailed):
+        auth.provision_initial_passwords(actors["super"], ["INI001", "INIA01"])                    # one administrator in the list ...
+    assert auth.login("ini1@giki.edu.pk", TEMP["ini1@giki.edu.pk"])                                # ... and nothing at all was changed
+    with pytest.raises(ValidationFailed):
+        auth.provision_initial_password(actors["super"], "ADMIN01")
+    res = auth.provision_all_initial(actors["super"], only_missing=False)
+    ids = {c["user_id"] for c in res["credentials"]}
+    assert {"INI001", "INIF01", "2024405", "FAC001"} <= ids and not ids & {"ADMIN01", "INIA01", "ADMACAD", "ADMMESS", "ADMREQ"}
+    assert db.query_one("SELECT password_hash FROM users WHERE user_id='ADMIN01'")["password_hash"] == admin_hash
+    assert len({c["temporary_password"] for c in res["credentials"]}) == len(res["credentials"])  # unique per account
+    assert auth.provision_all_initial(actors["super"], only_missing=True)["credentials"] == []     # everyone has one now
+    for uid in ("2024405", "2024668", "2024662", "FAC001", "FAC002"):                              # restore the shared test accounts
+        auth.set_password(None, uid, PASSWORD, must_change=False)
+
+
+def test_only_super_admin_can_reset_initial_credentials(app, actors, new_accounts):
+    for who in ("mess", "acad", "s1", "fac"):
+        with pytest.raises(Forbidden):
+            auth.provision_initial_password(actors[who], "INI001")
+    c = client(app)
+    assert c.post("/api/auth/login", json={"email": "mess@giki.edu.pk", "password": PASSWORD}).status_code == 200
+    assert c.post("/api/admin/users/reset-initial-passwords", json={"user_ids": ["INI001"]}).status_code == 403
+    s = client(app)
+    s.post("/api/auth/login", json={"email": "dsa@giki.edu.pk", "password": PASSWORD})
+    r = s.post("/api/admin/users/reset-initial-passwords", json={"user_ids": ["INI001", "INIF01"]})
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
+    creds = {x["user_id"]: x["temporary_password"] for x in r.json()["credentials"]}
+    assert auth.login("ini1@giki.edu.pk", creds["INI001"])[2] is True
+    assert s.post("/api/admin/users/INIA01/reset-initial-password").status_code == 422             # administrators refused over HTTP too
+    made = s.post("/api/admin/users", json={"user_id": "INI777", "full_name": "Made Here", "email": "ini777@giki.edu.pk", "role": "student"})
     try:
-        assert db.query_one("SELECT password_hash FROM users WHERE user_id='NODOB1'")["password_hash"] is None
-        with pytest.raises(ValidationFailed):
-            auth.provision_initial_password(actors["super"], "NODOB1")
-        with pytest.raises(ValidationFailed):
-            auth.set_date_of_birth(actors["super"], "NODOB1", "2999-01-01")
-        auth.set_date_of_birth(actors["super"], "NODOB1", "2001-02-03")
-        auth.provision_initial_password(actors["super"], "NODOB1")
-        assert auth.login("nodob@giki.edu.pk", "20010203")[2] is True                               # must change
-        assert "NODOB1" not in auth.provision_all_initial(actors["super"], only_missing=True)["needs_date_of_birth"]
+        assert made.status_code == 200 and made.headers["cache-control"] == "no-store" and len(made.json()["temporary_password"]) == 12
     finally:
         with db.tx() as cur:
-            for t in ("auth_sessions", "mess_deposit_accounts", "student_profiles"):
-                cur.execute(f"DELETE FROM {t} WHERE user_id='NODOB1'")
-            cur.execute("DELETE FROM users WHERE user_id='NODOB1'")
+            for t in ("auth_sessions", "mess_deposit_transactions", "mess_deposit_accounts", "student_profiles"):
+                cur.execute(f"DELETE FROM {t} WHERE user_id='INI777'")
+            cur.execute("DELETE FROM users WHERE user_id='INI777'")
 
 
-def test_only_super_admin_can_reset_initial_credentials(actors, new_accounts):
-    from app.services.errors import Forbidden
-    with pytest.raises(Forbidden):
-        auth.provision_initial_password(actors["mess"], "INI001")
-    with pytest.raises(Forbidden):
-        auth.set_date_of_birth(actors["s1"], "INI001", "2000-01-23")
-    auth.provision_initial_password(actors["super"], "INI001")
+def test_cli_writes_credentials_to_a_private_file(tmp_path, capsys):
+    from app import cli
+    out = tmp_path / "creds.tsv"
+    cli._show_credentials([{"user_id": "X1", "role": "student", "email": "x1@giki.edu.pk", "temporary_password": "Abcdefgh2345"}], str(out))
+    assert oct(os.stat(out).st_mode & 0o777) == "0o600" and "Abcdefgh2345" in out.read_text()
+    assert "Abcdefgh2345" not in capsys.readouterr().out                                            # not echoed to the screen when a file is used
 
 
 def test_login_rate_limiting(app, monkeypatch):

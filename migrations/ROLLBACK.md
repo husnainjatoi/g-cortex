@@ -47,3 +47,10 @@ a.course_code=b.course_code AND a.attempt<b.attempt;`), then `ALTER TABLE course
 DROP CONSTRAINT course_history_grade_check, DROP COLUMN attempt, DROP COLUMN source, DROP COLUMN recorded_at; ALTER TABLE course_history
 ADD PRIMARY KEY (user_id, course_code);` and `ALTER TABLE courses DROP COLUMN room, DROP COLUMN lab_room, DROP COLUMN offering_source,
 DROP COLUMN instructor_verified;` (shorten the slot columns only if no value exceeds 30 characters).
+
+## 014 (complete course details)
+**014** adds `courses.staffing_source` and `courses.description_source` only. Generated values can be withdrawn without touching
+official or office-entered data: `UPDATE courses SET instructor=NULL, room=NULL, lab_room=NULL, staffing_source=NULL WHERE staffing_source='synthetic';`
+and `UPDATE courses SET description=NULL, description_source=NULL WHERE description_source='generated';`. The previous description texts
+are not kept in the database (the `catalogue.complete` audit entry records counts only): restore them from the pre-014 dump if needed.
+Schema: `ALTER TABLE courses DROP COLUMN staffing_source, DROP COLUMN description_source;`.

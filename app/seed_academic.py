@@ -6,6 +6,7 @@ idempotent; rows recorded by the institution (`source='registrar'`, offerings en
 
   python -m app.cli synthetic-grades 2024405 2024668 2024662
   python -m app.cli synthetic-offerings BSCS --semesters 3 5 7        [--clear]
+  python -m app.cli complete-catalogue        (descriptions, instructors and rooms for every course: app.seed_catalogue)
 """
 import hashlib
 import random
@@ -220,9 +221,9 @@ def slot_string(meetings: list[tuple[str, int, int]]) -> str:
 def schedule_synthetic_offerings(actor: Actor, program_code: str, semesters: list[int], capacity: int = 50, clear: bool = False) -> dict:
     """Offer the named semesters of a programme this term with generated, clash-free timetables (offering_source='synthetic').
 
-    Courses the academic office already offers are kept as they are and treated as fixed. Instructors are left blank
-    ('to be announced') - no teaching assignment is invented. With clear=True the generated offerings are withdrawn again
-    (only those without registrations)."""
+    Courses the academic office already offers are kept as they are and treated as fixed. Instructors and rooms
+    are then assigned by app.seed_catalogue (fictional names, department rooms, marked synthetic). With clear=True the generated offerings are
+    withdrawn again (only those without registrations; the course keeps its instructor and rooms)."""
     actor.require_scope("academic")
     with db.tx() as cur:
         cur.execute("SELECT program_id, code, name FROM academic_programs WHERE code=%s", (program_code,))
@@ -230,7 +231,7 @@ def schedule_synthetic_offerings(actor: Actor, program_code: str, semesters: lis
         if not prog:
             raise NotFound(f"Programme '{program_code}' has no imported degree plan.")
         if clear:
-            cur.execute("""UPDATE courses c SET catalog_only=TRUE, slot=NULL, lab_slot=NULL, room=NULL, lab_room=NULL, capacity=0, offering_source=NULL
+            cur.execute("""UPDATE courses c SET catalog_only=TRUE, slot=NULL, lab_slot=NULL, capacity=0, offering_source=NULL
                            WHERE offering_source='synthetic' AND origin='official'
                              AND course_code IN (SELECT course_code FROM program_courses WHERE program_id=%s AND semester = ANY(%s))
                              AND NOT EXISTS (SELECT 1 FROM enrollments e WHERE e.course_code=c.course_code AND e.status='registered')
@@ -264,13 +265,18 @@ def schedule_synthetic_offerings(actor: Actor, program_code: str, semesters: lis
                 slot = slot_string(p["meetings"]) if p else None
                 lecture, lab = (None, slot) if p and p["kind"] == "lab" else (slot, None)
                 room, lab_room = (None, p["room"]) if p and p["kind"] == "lab" else ((p or {}).get("room"), None)
-                cur.execute("""UPDATE courses SET catalog_only=FALSE, is_active=TRUE, slot=%s, lab_slot=%s, room=%s, lab_room=%s, capacity=%s,
-                               offering_source='synthetic', instructor=NULL, instructor_verified=FALSE
+                cur.execute("""UPDATE courses SET catalog_only=FALSE, is_active=TRUE, slot=%s, lab_slot=%s, capacity=%s, offering_source='synthetic'
                                WHERE course_code=%s AND catalog_only AND offering_source IS NULL""",
-                            (lecture, lab, room, lab_room, capacity, c["course_code"]))
+                            (lecture, lab, capacity, c["course_code"]))
                 if cur.rowcount and p:
                     busy_rooms.setdefault(p["room"], []).extend(p["meetings"])
                 result.setdefault(sem, []).append({"course_code": c["course_code"], "slot": slot, "room": p["room"] if p else None,
                                                    "scheduled": bool(cur.rowcount)})
         audit.log(cur, actor, "academic.synthetic_offerings", "programme", program_code, detail={"semesters": semesters})
+    # instructors and department rooms for the new offerings, without double-booking anyone (app.seed_catalogue)
+    from app import seed_catalogue
+    seed_catalogue.complete_catalogue(actor)
+    for rows in result.values():
+        for r in rows:
+            r["room"] = db.query_one("SELECT COALESCE(room, lab_room) AS r FROM courses WHERE course_code=%s", (r["course_code"],))["r"]
     return {"ok": True, "program": program_code, "semesters": result}

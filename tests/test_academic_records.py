@@ -121,8 +121,8 @@ def zeta(actors):
                 ("ZZ201", "Data Structures", 3, 3, 0), ("ZZ201L", "Data Structures Lab", 1, 0, 3), ("ZZ202", "Digital Logic", 3, 3, 0),
                 ("ZZ203", "Communication Skills", 2, 2, 0), ("ZZ204", "Discrete Mathematics", 3, 3, 0), ("ZZ299", "Design Project", 3, 0, 9)]
         for code, title, cr, lec, lab in rows:
-            cur.execute("""INSERT INTO courses (course_code, title, credits, catalog_only, origin, capacity, lecture_hours, lab_hours, description)
-                           VALUES (%s,%s,%s,TRUE,'official',0,%s,%s,'An unverified description from an older catalogue.')""", (code, title, cr, lec, lab))
+            cur.execute("""INSERT INTO courses (course_code, department, title, credits, catalog_only, origin, capacity, lecture_hours, lab_hours, description)
+                           VALUES (%s,'Faculty of Computer Science and Engineering',%s,%s,TRUE,'official',0,%s,%s,'An unverified description from an older catalogue.')""", (code, title, cr, lec, lab))
         cur.execute("INSERT INTO course_prerequisites (course_code, prereq_code) VALUES ('ZZ201','ZZ101')")
         cur.execute("INSERT INTO academic_programs (code, name, plan_status) VALUES ('ZZE','BS Zeta Engineering','parsed') RETURNING program_id")
         pid = cur.fetchone()["program_id"]
@@ -206,7 +206,8 @@ def test_synthetic_offerings_are_clash_free_registrable_and_reversible(actors, s
     assert set(sched) == {"ZZ201", "ZZ201L", "ZZ202", "ZZ203", "ZZ299"} and sched["ZZ299"]["slot"] is None
     rows = {r["course_code"]: r for r in db.query("SELECT * FROM courses WHERE course_code LIKE 'ZZ2%%'")}
     assert rows["ZZ204"]["slot"] == "MWF 08:00-09:00" and rows["ZZ204"]["offering_source"] == "registrar"
-    assert rows["ZZ201"]["offering_source"] == "synthetic" and rows["ZZ201"]["instructor"] is None and not rows["ZZ201"]["catalog_only"]
+    assert rows["ZZ201"]["offering_source"] == "synthetic" and not rows["ZZ201"]["catalog_only"]
+    assert rows["ZZ201"]["instructor"] and rows["ZZ201"]["staffing_source"] == "synthetic" and not rows["ZZ201"]["instructor_verified"]   # fictional, marked
     assert rows["ZZ201L"]["slot"] is None and rows["ZZ201L"]["lab_slot"] and rows["ZZ201L"]["lab_room"]
     again = seed_academic.schedule_synthetic_offerings(actors["acad"], "ZZE", [3])                     # idempotent
     assert not any(c["scheduled"] for c in again["semesters"].get(3, []))
@@ -235,10 +236,11 @@ def test_course_details_separate_catalogue_offering_and_record(actors, student, 
     courses.set_course_history(actors["acad"], student, "ZZ201", "B+", "Spring 2026")
     d = courses.get_course(me(), "ZZ201")
     assert d["programmes"] == [{"code": "ZZE", "name": "BS Zeta Engineering", "semester": 3, "prereq_text": "ZZ101", "track": None}]
-    assert d["description"] is None                       # an official-origin description not printed in a current document is not shown
+    assert d["description_source"] == "generated" and "older catalogue" not in d["description"] and "Data Structures" in d["description"]   # unverifiable text replaced by a default
     o = d["offering"]
-    assert o["offered"] and o["provisional"] and o["instructor"] is None and o["instructor_confirmed"] is False and o["room"]
-    assert {m["kind"] for m in o["meetings"]} == {"lecture"} and len(o["meetings"]) >= 2
+    assert o["offered"] and o["provisional"] and o["instructor"] and o["instructor_confirmed"] is False and o["room"].startswith("FCSE")
+    assert {m["kind"] for m in o["meetings"]} == {"lecture", "lab"} and o["lab_course"]["course_code"] == "ZZ201L"   # the separate lab course belongs to the details
+    assert o["lab_room"] == o["lab_course"]["lab_room"] and o["lab_course"]["instructor"] == o["instructor"]
     assert [(r["grade"], r["counted"]) for r in d["my_record"]] == [("F", False), ("B+", True)]
     assert d["prerequisite_chain"][0]["course_code"] == "ZZ101"
     catalogue_only = courses.get_course(me(), "ZZ102")

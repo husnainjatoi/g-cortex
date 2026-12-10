@@ -146,15 +146,18 @@ def list_courses(actor: Actor, q: str | None = None, category: str | None = None
             where.append("NOT c.catalog_only")
         cur.execute(
             f"""SELECT c.course_code, c.title, c.credits, c.slot, c.lab_slot, c.category, c.domains, c.description,
-                       c.instructor, c.capacity, c.is_active, c.catalog_only, c.department, c.room, c.lab_room, c.offering_source,
+                       c.instructor, c.capacity, c.is_active, c.catalog_only, c.department, c.room, c.lab_room, c.offering_source, c.description_source, c.staffing_source,
                        (SELECT COUNT(*) FROM enrollments e WHERE e.course_code=c.course_code AND e.term=%s AND e.status='registered') AS seats_taken,
                        COALESCE((SELECT array_agg(p.prereq_code ORDER BY p.prereq_code) FROM course_prerequisites p WHERE p.course_code=c.course_code), '{{}}') AS prerequisites
                 FROM courses c {('WHERE ' + ' AND '.join(where)) if where else ''} ORDER BY c.course_code""", [term] + params)
         rows = [dict(r) for r in cur.fetchall()]
         sid = actor.resolve_student(student_id, "academic") if (actor.is_student or student_id) else None
         passed, regs = (_passed(cur, sid), {c["course_code"] for c in _registered(cur, sid, term)}) if sid else (set(), set())
+        from app import seed_catalogue
         for r in rows:
             r["seats_left"] = max(0, r["capacity"] - r["seats_taken"])
+            if not r["description"]:                  # every course shows a description, even before one has been stored
+                r["description"] = seed_catalogue.default_description(r, r["prerequisites"], [])
             if sid:
                 missing = [p for p in r["prerequisites"] if p not in passed]
                 r["student_status"] = ("registered" if r["course_code"] in regs else "completed" if r["course_code"] in passed
@@ -172,11 +175,14 @@ def get_course(actor: Actor, code: str, student_id: str | None = None) -> dict:
     code = course["course_code"]
     course["prerequisite_chain"] = prerequisite_chain(code)["chain"]
     from .catalog_import import course_source
-    from . import knowledge
     course["official_source"] = course_source(code)
     with db.tx() as cur:
-        cur.execute("""SELECT origin, lecture_hours, lab_hours, room, lab_room, offering_source, instructor_verified FROM courses WHERE course_code=%s""", (code,))
+        cur.execute("""SELECT origin, lecture_hours, lab_hours, room, lab_room, offering_source, instructor_verified, staffing_source, description_source
+                       FROM courses WHERE course_code=%s""", (code,))
         extra = dict(cur.fetchone())
+        cur.execute("SELECT course_code, title, slot, lab_slot, lab_room, instructor, catalog_only, is_active FROM courses WHERE course_code=%s", (code + "L",))
+        lab = cur.fetchone()
+        lab = dict(lab) if lab else None
         cur.execute("""SELECT ap.code, ap.name, pc.semester, pc.prereq_text, t.name AS track FROM program_courses pc JOIN academic_programs ap USING (program_id)
                        LEFT JOIN program_tracks t USING (track_id) WHERE pc.course_code=%s AND ap.status='active' ORDER BY ap.code, pc.semester""", (code,))
         programmes = [dict(r) for r in cur.fetchall()]
@@ -189,20 +195,25 @@ def get_course(actor: Actor, code: str, student_id: str | None = None) -> dict:
             for m in mine:
                 m["counted"] = bool(counted) and counted["attempt"] == m["attempt"]
         term = _term(cur)
-    # an official description is shown only when a current official document prints it for this code (not inherited from a superseded edition)
-    desc = course.get("description")
-    if desc and extra["origin"] == "official" and not knowledge.description_is_current(code, desc):
-        desc = None
-    course["description"] = desc
-    course.update({"lecture_hours": extra["lecture_hours"], "lab_hours": extra["lab_hours"], "programmes": programmes, "my_record": mine})
+    from app import seed_catalogue
+    if not course.get("description"):                 # never blank: a default from the catalogue data until one is stored
+        course["description"] = seed_catalogue.default_description(course, course["prerequisites"], [p["name"] for p in programmes])
+    course["department"] = seed_catalogue.owning_department(code, course.get("department"))
+    course.update({"lecture_hours": extra["lecture_hours"], "lab_hours": extra["lab_hours"], "programmes": programmes, "my_record": mine,
+                   "description_source": extra["description_source"]})
     offered = not course["catalog_only"] and course["is_active"]
+    meetings = [{"day": d, "start": _hm(st), "end": _hm(en), "kind": k, "course_code": code} for d, st, en, k in _meetings(course)] if offered else []
+    lab_course = None
+    if not code.endswith("L") and lab:                # the separate lab course (CS221 -> CS221L) belongs to these details too
+        lab_offered = not lab["catalog_only"] and lab["is_active"]
+        lab_course = {"course_code": lab["course_code"], "title": lab["title"], "offered": lab_offered, "lab_room": lab["lab_room"], "instructor": lab["instructor"]}
+        if lab_offered:
+            meetings += [{"day": d, "start": _hm(st), "end": _hm(en), "kind": "lab", "course_code": lab["course_code"]} for d, st, en, _ in _meetings(lab)]
     course["offering"] = {
-        "term": term, "offered": offered,
-        "instructor": course["instructor"] if offered else None,
-        "instructor_confirmed": bool(offered and course["instructor"] and extra["instructor_verified"]),
-        "meetings": [{"day": d, "start": _hm(st), "end": _hm(en), "kind": k} for d, st, en, k in _meetings(course)] if offered else [],
-        "room": extra["room"] if offered else None, "lab_room": extra["lab_room"] if offered else None,
-        "provisional": bool(offered and extra["offering_source"] != "registrar"),
+        "term": term, "offered": offered, "meetings": meetings, "lab_course": lab_course,
+        "instructor": course["instructor"], "room": extra["room"], "lab_room": extra["lab_room"] or (lab_course or {}).get("lab_room"),
+        "instructor_confirmed": bool(course["instructor"] and extra["staffing_source"] == "registrar"),
+        "provisional": extra["offering_source"] != "registrar" or extra["staffing_source"] != "registrar",   # internal provenance, not shown to students
         "seats_left": course["seats_left"] if offered else None, "capacity": course["capacity"] if offered else None}
     return course
 
@@ -571,10 +582,16 @@ def create_course(actor: Actor, course_code: str, title: str, credits: int, prer
         if f.get("slot") or f.get("lab_slot"):
             f["offering_source"] = "registrar"          # created by the academic office
         f["instructor_verified"] = bool(f.get("instructor"))
+        if f.get("instructor") or f.get("room") or f.get("lab_room"):
+            f["staffing_source"] = "registrar"
+        if f.get("description"):
+            f["description_source"] = "admin"
         cols = list(f)
         cur.execute(f"INSERT INTO courses ({','.join(cols)}) VALUES ({','.join(['%s'] * len(cols))})", [f[c] for c in cols])
         _set_prereqs(cur, f["course_code"], prerequisites or [])
         audit.log(cur, actor, "course.create", "course", f["course_code"], detail={**f, "prerequisites": prerequisites or []})
+    from app import seed_catalogue                    # anything the office did not enter (description, instructor, rooms) gets a default at once
+    seed_catalogue.complete_catalogue(actor, [f["course_code"]])
     return get_course(actor, f["course_code"])
 
 
@@ -601,10 +618,22 @@ def update_course(actor: Actor, course_code: str, prerequisites: list[str] | Non
             taken = _seats_taken(cur, code, _term(cur))
             if f["capacity"] < taken:
                 raise RuleViolation(f"Capacity cannot be lower than the {taken} students already registered.")
-        if any(k in f for k in ("slot", "lab_slot", "room", "lab_room")):
-            f["offering_source"] = "registrar"           # entered by the academic office: no longer a generated/provisional schedule
+        if any(k in f for k in ("slot", "lab_slot")):
+            f["offering_source"] = "registrar"           # entered by the academic office: no longer a generated schedule
+        if any(k in f for k in ("instructor", "room", "lab_room")):
+            f["staffing_source"] = "registrar"
         if "instructor" in f:
             f["instructor_verified"] = bool(f["instructor"])
+        if "description" in f:
+            if not f["description"]:
+                raise ValidationFailed("A course description cannot be empty.")
+            if f["description"] == course["description"]:
+                f.pop("description")
+            else:
+                f["description_source"] = "admin"
+                # description changes get their own audit entry (previous text kept for traceability)
+                audit.log(cur, actor, "course.description_change", "course", code,
+                          detail={"previous_source": course.get("description_source"), "previous": (course["description"] or "")[:2000], "new": f["description"][:2000]})
         if f:
             cur.execute(f"UPDATE courses SET {','.join(k + '=%s' for k in f)} WHERE course_code=%s", [*f.values(), code])
         if prerequisites is not None:

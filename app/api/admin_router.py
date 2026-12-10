@@ -1,5 +1,5 @@
 """Administration API. Every endpoint is guarded by the service layer's scope checks (backend-enforced RBAC)."""
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, Field
 
 from app import db
@@ -65,6 +65,16 @@ class UserCreate(BaseModel):
     date_of_birth: str | None = None
     use_initial_password: bool = True
     deposit_received: bool = True
+
+
+class ResetBody(BaseModel):
+    user_ids: list[str] = Field(min_length=1, max_length=500)
+
+
+def _no_store(response: Response) -> None:
+    """Responses that carry a one-time credential must never be cached by the browser or a proxy."""
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
 
 
 class DobBody(BaseModel):
@@ -150,7 +160,8 @@ def users(role: str | None = None, q: str | None = None, actor: Actor = Depends(
 
 
 @router.post("/users")
-def create_user(body: UserCreate, actor: Actor = Depends(current_actor)):
+def create_user(body: UserCreate, response: Response, actor: Actor = Depends(current_actor)):
+    _no_store(response)                                   # a generated temporary password is returned exactly once
     return auth.create_user(actor, user_id=body.user_id, full_name=body.full_name, email=body.email, role=body.role, password=body.password, scopes=body.scopes,
                             must_change=True, date_of_birth=body.date_of_birth, deposit_received=body.deposit_received, use_initial_password=body.use_initial_password)
 
@@ -167,8 +178,15 @@ def set_dob(user_id: str, body: DobBody, actor: Actor = Depends(current_actor)):
 
 
 @router.post("/users/{user_id}/reset-initial-password")
-def reset_initial(user_id: str, actor: Actor = Depends(current_actor)):
+def reset_initial(user_id: str, response: Response, actor: Actor = Depends(current_actor)):
+    _no_store(response)
     return auth.provision_initial_password(actor, user_id)
+
+
+@router.post("/users/reset-initial-passwords")
+def reset_initial_bulk(body: ResetBody, response: Response, actor: Actor = Depends(current_actor)):
+    _no_store(response)
+    return auth.provision_initial_passwords(actor, body.user_ids)
 
 
 @router.post("/users/{user_id}/password")

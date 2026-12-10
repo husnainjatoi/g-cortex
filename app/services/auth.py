@@ -1,4 +1,4 @@
-"""Authentication: scrypt password hashing, server-side revocable sessions, lockout, provisioning."""
+"""Authentication: scrypt password hashing, server-side revocable sessions, lockout, provisioning (random temporary passwords)."""
 import hashlib
 import datetime as dt
 import hmac
@@ -49,22 +49,23 @@ def parse_dob(value) -> datetime.date:
     return d
 
 
-def initial_password_for(role: str, date_of_birth) -> str | None:
-    """Temporary initial credential: DOB as YYYYMMDD for students/faculty, the configured bootstrap value for administrators.
-    Returns None when it cannot be determined (no usable DOB) - callers must NOT invent a fallback."""
-    if role == "admin":
-        return config.ADMIN_INITIAL_PASSWORD or None
-    if not date_of_birth:
-        return None
-    try:
-        return parse_dob(date_of_birth).strftime("%Y%m%d")
-    except ValidationFailed:
-        return None
+# Temporary initial passwords (owner decision 2026-12-10): random for every student and faculty account, never derived from personal data
+# (CNIC, date of birth, registration number). Ambiguous characters (0/O, 1/l/I) are left out so a password read from the screen can be typed.
+_TEMP_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"
+TEMP_LENGTH = 12
 
 
-def _is_initial_password(role: str, dob, candidate: str) -> bool:
-    ini = initial_password_for(role, dob)
-    return bool(ini) and hmac.compare_digest(ini, candidate)
+def generate_initial_password() -> str:
+    while True:
+        pw = "".join(secrets.choice(_TEMP_ALPHABET) for _ in range(TEMP_LENGTH))
+        if re.search(r"[a-z]", pw) and re.search(r"[A-Z]", pw) and re.search(r"\d", pw):
+            return pw
+
+
+def initial_password_for(role: str, date_of_birth=None) -> str | None:
+    """Bootstrap credential for administrator accounts only (ADMIN_INITIAL_PASSWORD, changed at first sign-in).
+    Students and faculty receive a random password from generate_initial_password() instead."""
+    return (config.ADMIN_INITIAL_PASSWORD or None) if role == "admin" else None
 
 
 def _hash_token(token: str) -> str:
@@ -153,9 +154,9 @@ def change_password(actor: Actor, current: str, new: str, confirm: str | None = 
         if not verify_password(current, u["password_hash"]):
             audit.log_independent(actor, "auth.change_password", "user", actor.user_id, "failed", {"reason": "bad current password"})
             raise Forbidden("Your current password is not correct.")
-        if hmac.compare_digest(current, new):
+        if hmac.compare_digest(current, new):                     # the temporary password is the current one, so it cannot be kept
             raise ValidationFailed("Your new password must be different from your current password.")
-        if _is_initial_password(u["role"], u["date_of_birth"], new):
+        if u["role"] == "admin" and config.ADMIN_INITIAL_PASSWORD and hmac.compare_digest(new, config.ADMIN_INITIAL_PASSWORD):
             raise ValidationFailed("Please choose a personal password; the temporary default password cannot be reused.")
         cur.execute("UPDATE users SET password_hash=%s, must_change_password=FALSE, failed_logins=0, locked_until=NULL WHERE user_id=%s", (hash_password(new), actor.user_id))
         cur.execute("UPDATE auth_sessions SET revoked=TRUE WHERE user_id=%s", (actor.user_id,))
@@ -185,10 +186,14 @@ def create_user(actor: Actor | None, *, user_id: str, full_name: str, email: str
     if role == "admin" and not scopes:
         raise ValidationFailed("Administrators need at least one scope.")
     dob = parse_dob(date_of_birth) if date_of_birth else None
+    generated = None
     if password:
         validate_password_strength(password)
     elif use_initial_password:
-        password = initial_password_for(role, dob)        # None when no usable DOB -> no credential is invented
+        if role == "admin":
+            password = initial_password_for(role)
+        else:
+            password = generated = generate_initial_password()   # shown once to the provisioning administrator, stored only as a hash
         must_change = True
     with db.tx() as cur:
         cur.execute("SELECT 1 FROM users WHERE user_id=%s OR lower(email)=lower(%s)", (user_id, email))
@@ -204,7 +209,10 @@ def create_user(actor: Actor | None, *, user_id: str, full_name: str, email: str
         for s in scopes if role == "admin" else []:
             cur.execute("INSERT INTO admin_scopes (user_id, scope) VALUES (%s,%s)", (user_id, s))
         audit.log(cur, actor, "user.create", "user", user_id, detail={"role": role, "scopes": scopes, "has_dob": bool(dob)})
-    return {"user_id": user_id, "role": role, "initial_password_set": bool(password)}
+    out = {"user_id": user_id, "role": role, "initial_password_set": bool(password)}
+    if generated:
+        out["temporary_password"] = generated
+    return out
 
 
 def set_password(actor: Actor | None, user_id: str, password: str, must_change: bool = True) -> None:
@@ -294,30 +302,46 @@ def set_date_of_birth(actor: Actor | None, user_id: str, dob) -> None:
         audit.log(cur, actor, "user.set_dob", "user", user_id)
 
 
+def _issue(cur, actor: Actor | None, user_id: str) -> dict:
+    cur.execute("SELECT user_id, role, full_name, email, is_active FROM users WHERE user_id=%s FOR UPDATE", (user_id,))
+    u = cur.fetchone()
+    if not u:
+        raise NotFound(f"User {user_id} not found.")
+    if u["role"] not in ("student", "faculty"):            # administrators are never reset by bulk/test provisioning (no accidental lock-out)
+        raise ValidationFailed(f"{user_id} is an administrator; administrator passwords are set with 'Set password' or the create-admin command.")
+    if actor is not None and actor.user_id == user_id:
+        raise ValidationFailed("You cannot reset your own account here.")
+    pw = generate_initial_password()
+    cur.execute("UPDATE users SET password_hash=%s, must_change_password=TRUE, failed_logins=0, locked_until=NULL WHERE user_id=%s", (hash_password(pw), user_id))
+    cur.execute("UPDATE auth_sessions SET revoked=TRUE WHERE user_id=%s", (user_id,))
+    audit.log(cur, actor, "user.reset_initial_password", "user", user_id)       # the password itself is never logged
+    return {"user_id": u["user_id"], "full_name": u["full_name"], "email": u["email"], "role": u["role"], "temporary_password": pw}
+
+
 def provision_initial_password(actor: Actor | None, user_id: str) -> dict:
-    """(Re)issue the temporary initial credential and force a change at next sign-in. Never invents a fallback password."""
+    """Issue a new random temporary password to one student/faculty account; it is returned once and must be changed at next sign-in."""
+    return provision_initial_passwords(actor, [user_id])["credentials"][0]
+
+
+def provision_initial_passwords(actor: Actor | None, user_ids: list[str]) -> dict:
+    """Reset several student/faculty accounts at once (all or nothing). The temporary passwords appear only in this result."""
     if actor is not None:
         actor.require_scope("super")
+    ids = list(dict.fromkeys(u.strip() for u in user_ids if u and u.strip()))
+    if not ids:
+        raise ValidationFailed("Select at least one student or faculty account.")
+    if len(ids) > 500:
+        raise ValidationFailed("At most 500 accounts can be reset at once.")
     with db.tx() as cur:
-        cur.execute("SELECT role, date_of_birth FROM users WHERE user_id=%s FOR UPDATE", (user_id,))
-        u = cur.fetchone()
-        if not u:
-            raise NotFound("User not found.")
-        ini = initial_password_for(u["role"], u["date_of_birth"])
-        if not ini:
-            raise ValidationFailed("This account has no valid date of birth on file, so no initial password can be issued. Set the date of birth first.")
-        cur.execute("UPDATE users SET password_hash=%s, must_change_password=TRUE, failed_logins=0, locked_until=NULL WHERE user_id=%s", (hash_password(ini), user_id))
-        cur.execute("UPDATE auth_sessions SET revoked=TRUE WHERE user_id=%s", (user_id,))
-        audit.log(cur, actor, "user.reset_initial_password", "user", user_id)
-    return {"ok": True, "user_id": user_id}
+        creds = [_issue(cur, actor, uid) for uid in ids]
+    return {"credentials": creds, "must_change_password": True}
 
 
 def provision_all_initial(actor: Actor | None = None, only_missing: bool = True) -> dict:
-    """Give every account without a password its initial credential; accounts without a usable DOB are reported, not guessed."""
-    done, skipped = [], []
-    for r in db.query("SELECT user_id FROM users WHERE is_active " + ("AND password_hash IS NULL" if only_missing else "") + " ORDER BY user_id"):
-        try:
-            provision_initial_password(actor, r["user_id"]); done.append(r["user_id"])
-        except ValidationFailed:
-            skipped.append(r["user_id"])
-    return {"provisioned": done, "needs_date_of_birth": skipped}
+    """Random temporary passwords for every active student and faculty account (only those without a password unless only_missing=False).
+    Administrators are never included."""
+    rows = db.query("SELECT user_id FROM users WHERE is_active AND role IN ('student','faculty') " + ("AND password_hash IS NULL " if only_missing else "") + "ORDER BY user_id")
+    if not rows:
+        return {"credentials": [], "provisioned": []}
+    res = provision_initial_passwords(actor, [r["user_id"] for r in rows])
+    return {"credentials": res["credentials"], "provisioned": [c["user_id"] for c in res["credentials"]]}
