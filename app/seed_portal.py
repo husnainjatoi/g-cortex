@@ -54,6 +54,9 @@ def seed() -> None:
                            AND EXISTS (SELECT 1 FROM users WHERE user_id=%s) ON CONFLICT DO NOTHING""", (uid, role, soc, uid))
     from app.services import billing
     billing.ensure_all_student_deposits(paid=True)
+    # venues and lab equipment (official facts where documented, otherwise marked synthetic): app.seed_facilities
+    from app import seed_facilities
+    seed_facilities.seed()
     # team-authored history rows ('seed') get real-looking terms instead of 'Previous'; their grades are kept
     from app import seed_academic
     from app.services.curriculum import SYSTEM

@@ -99,7 +99,9 @@ def reset_state():
         cur.execute("DELETE FROM mess_rebates")
         cur.execute("DELETE FROM gate_passes")
         cur.execute("UPDATE no_show_records SET strikes=0, suspended=false, suspended_until=NULL, strike_history='[]'")
-        cur.execute("UPDATE lab_equipment SET status='available', custodian_id=NULL, checkout_date=NULL, due_date=NULL, purpose=NULL, condition='good'")
+        cur.execute("UPDATE lab_equipment SET status='available', custodian_id=NULL, checkout_date=NULL, due_date=NULL, purpose=NULL, condition='good' WHERE data_source IS DISTINCT FROM 'synthetic'")
+        # generated inventory keeps its seeded condition/repair state; only loans are undone
+        cur.execute("UPDATE lab_equipment SET status='available', custodian_id=NULL, checkout_date=NULL, due_date=NULL, purpose=NULL WHERE data_source='synthetic' AND status='in_custody'")
         cur.execute("DELETE FROM course_history WHERE course_code LIKE 'ZZ%%'")
         cur.execute("DELETE FROM program_courses WHERE course_code LIKE 'ZZ%%'")
         cur.execute("DELETE FROM course_prerequisites WHERE course_code LIKE 'ZZ%%' OR prereq_code LIKE 'ZZ%%'")

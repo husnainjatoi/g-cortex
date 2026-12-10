@@ -54,3 +54,11 @@ official or office-entered data: `UPDATE courses SET instructor=NULL, room=NULL,
 and `UPDATE courses SET description=NULL, description_source=NULL WHERE description_source='generated';`. The previous description texts
 are not kept in the database (the `catalogue.complete` audit entry records counts only): restore them from the pre-014 dump if needed.
 Schema: `ALTER TABLE courses DROP COLUMN staffing_source, DROP COLUMN description_source;`.
+
+## 015 (venues and equipment)
+**015** only adds columns (venue building, accessibility, equipment, event types, restrictions, opening hours, provenance; equipment
+model, quantity, unit, description, provenance), a status CHECK on `lab_equipment` and two indexes. Generated rows can be removed without
+touching team or office data: `DELETE FROM venues WHERE data_source='synthetic' AND venue_id NOT IN (SELECT venue_id FROM bookings UNION SELECT venue_id FROM society_requisitions);`
+and, for equipment never lent out, `DELETE FROM equipment_custody_log WHERE barcode LIKE 'GIK-%' AND action='admin_update'; DELETE FROM lab_equipment WHERE data_source='synthetic' AND status <> 'in_custody' AND barcode NOT IN (SELECT barcode FROM equipment_custody_log);`.
+The A.H.A. Auditorium capacity was corrected from the team estimate 300 to the official 535 (restore from the pre-015 dump if needed).
+Schema: drop the added columns, `lab_equipment_status_check`, `venues_open_hours_check`, `idx_lab_equipment_lab`, `idx_lab_equipment_category`.

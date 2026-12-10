@@ -78,6 +78,7 @@ def main(argv=None):
     so = sub.add_parser("synthetic-offerings", help="offer semesters of a programme this term with generated, clash-free timetables (marked synthetic)")
     so.add_argument("program"); so.add_argument("--semesters", nargs="+", type=int, required=True); so.add_argument("--capacity", type=int, default=50)
     so.add_argument("--clear", action="store_true", help="withdraw the generated offerings again (only those without registrations)")
+    sub.add_parser("seed-facilities", help="add the venue and lab-equipment reference data (idempotent; never changes administrator edits)")
     sub.add_parser("complete-catalogue", help="give every course a description, instructor and rooms (official where available, otherwise generated and marked synthetic)")
     args = ap.parse_args(argv)
 
@@ -103,6 +104,11 @@ def main(argv=None):
         import json
         from app.services import curriculum
         print(json.dumps(curriculum.init_demo_progress(curriculum.SYSTEM, args.students, args.program, args.track), indent=2))
+    elif args.cmd == "seed-facilities":
+        import json
+        from app import seed_facilities
+        from app.services.curriculum import SYSTEM
+        print(json.dumps(seed_facilities.seed(SYSTEM), indent=2))
     elif args.cmd == "complete-catalogue":
         import json
         from app import seed_catalogue

@@ -54,9 +54,29 @@ def venue_availability(actor: Actor, venue_id: str, date: str) -> dict:
         {"from": r["start_ts"].strftime("%H:%M"), "to": r["end_ts"].strftime("%H:%M"), "status": r["status"]} for r in rows]}
 
 
+VENUE_EXTRA = ("building", "wheelchair_accessible", "accessibility_notes", "equipment", "event_types", "restrictions", "open_from", "open_until")
+
+
+def _clean_extra(f: dict) -> dict:
+    out = {}
+    for k in VENUE_EXTRA:
+        if k in f and f[k] is not None:
+            v = f[k]
+            if k in ("open_from", "open_until"):
+                v = clock.parse_time(v, "opening time" if k == "open_from" else "closing time").strftime("%H:%M") if str(v).strip() else None
+            elif k == "wheelchair_accessible":
+                v = bool(v)
+            else:
+                v = str(v).strip()[:500] or None
+            out[k] = v
+    if out.get("open_from") and out.get("open_until") and out["open_from"] >= out["open_until"]:
+        raise ValidationFailed("The venue must open before it closes.")
+    return out
+
+
 @op("venue.create", "venue", "venue_id")
 def create_venue(actor: Actor, venue_id: str, name: str, capacity: int, category: str, facilities: str = "", description: str = "",
-                 requires_approval: bool = True, exclusive: bool = True) -> dict:
+                 requires_approval: bool = True, exclusive: bool = True, **extra) -> dict:
     actor.require_scope("requisition")
     vid = (venue_id or "").upper().strip()
     if not VENUE_ID_RE.match(vid):
@@ -66,8 +86,10 @@ def create_venue(actor: Actor, venue_id: str, name: str, capacity: int, category
         cur.execute("SELECT 1 FROM venues WHERE venue_id=%s", (vid,))
         if cur.fetchone():
             raise Conflict(f"Venue {vid} already exists.")
-        cur.execute("""INSERT INTO venues (venue_id, name, capacity, requires_approval, category, facilities, description, exclusive)
-                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""", (vid, name.strip(), int(capacity), requires_approval, category.strip().lower(), facilities, description, exclusive))
+        x = {**_clean_extra(extra), "data_source": "admin"}
+        cur.execute(f"""INSERT INTO venues (venue_id, name, capacity, requires_approval, category, facilities, description, exclusive, {', '.join(x)})
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s{', %s' * len(x)})""",
+                    (vid, name.strip(), int(capacity), requires_approval, category.strip().lower(), facilities, description, exclusive, *x.values()))
         audit.log(cur, actor, "venue.create", "venue", vid, detail={"name": name, "capacity": capacity, "category": category})
     return db.query_one("SELECT * FROM venues WHERE venue_id=%s", (vid,))
 
@@ -89,6 +111,7 @@ def update_venue(actor: Actor, venue_id: str, **fields) -> dict:
     actor.require_scope("requisition")
     allowed = {"name", "capacity", "category", "facilities", "description", "requires_approval", "is_active", "exclusive"}
     f = {k: v for k, v in fields.items() if k in allowed and v is not None}
+    f.update(_clean_extra(fields))
     if not f:
         raise ValidationFailed("Nothing to update.")
     with db.tx() as cur:
@@ -97,20 +120,97 @@ def update_venue(actor: Actor, venue_id: str, **fields) -> dict:
         if not v:
             raise NotFound("Venue not found.")
         _validate_venue(f.get("name", v["name"]), f.get("capacity", v["capacity"]), f.get("category", v["category"]))
-        cur.execute(f"UPDATE venues SET {','.join(k + '=%s' for k in f)} WHERE venue_id=%s", [*f.values(), v["venue_id"]])
-        audit.log(cur, actor, "venue.update", "venue", v["venue_id"], detail=f)
+        cur.execute(f"UPDATE venues SET {','.join(k + '=%s' for k in f)}, data_source='admin' WHERE venue_id=%s", [*f.values(), v["venue_id"]])
+        audit.log(cur, actor, "venue.update", "venue", v["venue_id"], detail={k: str(val) for k, val in f.items()})
     return db.query_one("SELECT * FROM venues WHERE venue_id=%s", (v["venue_id"],))
 
 
 # ── Natural-language venue recommender ──────────────────────
+# Data-driven: every venue declares the event types it suits, its facilities/equipment, accessibility and opening hours, so new venues
+# are recommended without code changes.
 
-_INTENT = [
-    (("hackathon", "coding", "software", "programming", "workshop", "lab session"), {"LAB_SE": 40, "LAB_MEDS": 30, "SEM_HALL_1": 10}),
-    (("hardware", "circuit", "fpga", "oscilloscope", "microcontroller", "embedded"), {"LAB_MEDS": 50}),
-    (("seminar", "guest lecture", "symposium", "conference", "keynote", "talk", "panel", "demo day", "showcase"), {"AHA_AUDI": 35, "SEM_HALL_1": 40}),
-    (("concert", "fest", "cultural", "performance", "open air", "festival", "carnival"), {"OAT_MAIN": 50, "AHA_AUDI": 25}),
-    (("meeting", "cabinet", "interview", "boardroom", "committee"), {"CONF_RM_A": 50}),
-]
+EVENT_KEYWORDS = {
+    "hackathon": ("hackathon", "coding", "programming contest", "code jam", "ctf", "game jam"),
+    "workshop": ("workshop", "training", "bootcamp", "hands-on", "tutorial session", "masterclass"),
+    "lab": ("lab session", "hardware", "circuit", "fpga", "robotics", "embedded", "arduino", "soldering"),
+    "conference": ("conference", "summit", "convention", "symposium"),
+    "seminar": ("seminar", "guest lecture", "talk", "keynote", "panel", "webinar", "speaker", "lecture series"),
+    "lecture": ("lecture", "class", "makeup class", "tutorial", "review session"),
+    "meeting": ("meeting", "cabinet", "committee", "interview", "boardroom", "briefing", "planning session"),
+    "debate": ("debate", "declamation", "model united nations", "mun", "quiz", "elocution", "spelling bee"),
+    "cultural": ("cultural", "concert", "music", "fest", "festival", "performance", "drama", "play", "qawwali", "musical", "talent show", "fashion show"),
+    "ceremony": ("ceremony", "convocation", "award", "orientation", "farewell", "welcome", "inauguration", "graduation"),
+    "social": ("dinner", "reception", "social", "party", "iftar", "gathering", "alumni", "tea", "lunch", "get-together", "meetup",
+               "farewell dinner", "farewell party", "welcome dinner", "welcome party"),
+    "exhibition": ("exhibition", "expo", "showcase", "poster", "demo day", "fair", "career fair", "stall"),
+    "screening": ("screening", "movie", "film", "match screening"),
+    "study": ("study", "revision", "group study", "group work", "discussion"),
+}
+RELATED = {"seminar": {"lecture", "conference", "workshop"}, "lecture": {"seminar", "workshop"}, "conference": {"seminar", "ceremony"},
+           "workshop": {"seminar", "lab", "hackathon"}, "hackathon": {"workshop", "lab"}, "lab": {"workshop", "hackathon"},
+           "debate": {"seminar", "lecture"}, "ceremony": {"conference", "cultural"}, "cultural": {"ceremony", "social"},
+           "social": {"cultural"}, "exhibition": {"social", "cultural"}, "screening": {"social", "lecture"}, "meeting": {"study"}, "study": {"meeting"}}
+# what people ask for -> the words venues use for it
+FACILITY_SYNONYMS = {
+    "projector": ("projector", "dual_projectors", "smart_board", "presentation_display"), "screen": ("projector", "presentation_display", "smart_board", "television"),
+    "microphone": ("microphones", "wireless_microphones", "podium_mic"), "mic": ("microphones", "wireless_microphones", "podium_mic"),
+    "sound": ("sound_system", "dolby_sound"), "speakers": ("sound_system", "dolby_sound"), "stage": ("stage", "large_stage"),
+    "ac": ("air_conditioning",), "air conditioning": ("air_conditioning",), "video conferencing": ("video_conferencing",), "zoom": ("video_conferencing",),
+    "computers": ("computers", "workstations", "high_spec_workstations"), "pcs": ("computers", "workstations"), "wifi": ("wifi", "lan"), "internet": ("wifi", "lan"),
+    "whiteboard": ("whiteboard", "smart_board"), "smart board": ("smart_board",), "recording": ("lecture_recorder", "tracking_camera"),
+    "lighting": ("stage_lighting",), "catering": ("catering", "dining_room"), "tv": ("television",), "seating": ("tiered_seating", "flexible_seating", "lounge_seating"),
+}
+_ACCESS = re.compile(r"wheelchair|accessible|accessibility|disab|step-free|mobility", re.I)
+
+
+def _tokens(v: dict) -> set[str]:
+    return {x.strip().lower() for x in f"{v.get('facilities') or ''},{v.get('equipment') or ''}".split(",") if x.strip()}
+
+
+def _wanted(facilities: str, desc: str) -> list[str]:
+    wants = [f.strip().lower().replace("_", " ") for f in re.split(r"[,;]", facilities or "") if f.strip()]
+    for kw in FACILITY_SYNONYMS:
+        if re.search(r"\b" + re.escape(kw) + r"\b", desc) and kw not in wants:
+            wants.append(kw)
+    return wants
+
+
+def _has(want: str, have: set[str]) -> str | None:
+    names = FACILITY_SYNONYMS.get(want, ()) + (want.replace(" ", "_"),)
+    return next((h for h in sorted(have) if any(n == h or n in h for n in names)), None)
+
+
+def detect_event_type(desc: str) -> str | None:
+    best = None
+    for et, kws in EVENT_KEYWORDS.items():
+        hits = [k for k in kws if re.search(r"\b" + re.escape(k) + r"\b", desc)]
+        if hits and (best is None or max(map(len, hits)) > best[1]):
+            best = (et, max(map(len, hits)))
+    return best[0] if best else None
+
+
+def _open(v: dict, start: datetime.datetime, end: datetime.datetime) -> bool:
+    if not (v.get("open_from") and v.get("open_until")):
+        return True
+    return end.date() == start.date() and v["open_from"] <= start.time() and end.time() <= v["open_until"]
+
+
+def _next_free(cur, v: dict, start: datetime.datetime, hours: float) -> str | None:
+    """The first start time on the same day (from the requested time on, then earlier) when the venue is open and not booked."""
+    day = start.date()
+    lo = datetime.datetime.combine(day, v.get("open_from") or datetime.time(8, 0))
+    hi = datetime.datetime.combine(day, v.get("open_until") or datetime.time(22, 0))
+    dur = datetime.timedelta(hours=hours)
+    cands, t = [], lo
+    while t + dur <= hi:
+        cands.append(t); t += datetime.timedelta(minutes=30)
+    cands.sort(key=lambda c: (c < start, abs((c - start).total_seconds())))
+    for c in cands:
+        cur.execute("""SELECT 1 FROM bookings WHERE venue_id=%s AND status IN ('approved','pending','checked_in') AND tsrange(start_ts,end_ts) && tsrange(%s,%s)""",
+                    (v["venue_id"], c, c + dur))
+        if not cur.fetchone():
+            return c.strftime("%H:%M")
+    return None
 
 
 def recommend_venue(actor: Actor, description: str, attendees: int, facilities: str = "", date: str | None = None,
@@ -125,45 +225,106 @@ def recommend_venue(actor: Actor, description: str, attendees: int, facilities: 
         raise ValidationFailed("Please enter a number of participants between 1 and 10,000.")
     if (date and not start_time) or (start_time and not date):
         raise ValidationFailed("To check availability please enter both a date and a start time (or leave both empty).")
+    try:
+        hours = float(duration_hours or 2.0)
+    except (TypeError, ValueError):
+        raise ValidationFailed("Please enter the duration in hours.")
+    if not 0.5 <= hours <= 12:
+        raise ValidationFailed("The duration must be between 0.5 and 12 hours.")
     venue_type = (venue_type or "").strip().lower()
     desc = (description or "").lower()
-    wants = [f.strip().lower().replace(" ", "_") for f in re.split(r"[,;]", facilities or "") if f.strip()]
-    for kw in ("projector", "stage", "microphone", "mic", "sound", "air_conditioning", "ac", "video_conferencing"):
-        if kw.replace("_", " ") in desc and kw not in wants:
-            wants.append(kw)
+    event = detect_event_type(desc)
+    wants = _wanted(facilities, desc)
+    need_access = bool(_ACCESS.search(desc) or _ACCESS.search(facilities or ""))
+    wants = [w for w in wants if not _ACCESS.search(w)]
     window = None
     if date and start_time:
         s = datetime.datetime.combine(clock.parse_date(date, "date"), clock.parse_time(start_time, "start time"))
-        window = (s, s + datetime.timedelta(hours=float(duration_hours)))
+        window = (s, s + datetime.timedelta(hours=hours))
     scored, excluded = [], []
-    for v in db.query("SELECT * FROM venues WHERE is_active AND category <> 'sports'" + (" AND category = %s" if venue_type else ""), ((venue_type,) if venue_type else ())):
-        cap = v["capacity"] or 0
-        if cap < attendees:
-            excluded.append({"venue_id": v["venue_id"], "reason": f"capacity {cap} < {attendees}"}); continue
-        free = True
-        if window:
-            clash = db.query_one("""SELECT 1 FROM bookings WHERE venue_id=%s AND status IN ('approved','pending','checked_in')
-                                    AND tsrange(start_ts,end_ts) && tsrange(%s,%s)""", (v["venue_id"], *window))
-            free = not clash
-            if not free:
-                excluded.append({"venue_id": v["venue_id"], "reason": "already booked in that window"}); continue
-        score = 45 if attendees <= cap <= attendees * 1.5 else 30 if cap <= attendees * 3 else 15
-        reasons = [f"seats {cap} for {attendees} expected ({round(100 * attendees / cap)}% full)"]
-        for kws, boosts in _INTENT:
-            if any(k in desc for k in kws) and v["venue_id"] in boosts:
-                score += boosts[v["venue_id"]]; reasons.append(f"well suited to '{next(k for k in kws if k in desc)}' events")
-        have = [f.strip().lower() for f in (v["facilities"] or "").split(",") if f.strip()]
-        matched = sorted({h for w in wants for h in have if w in h or h in w})
-        if matched:
-            score += 10 * len(matched); reasons.append("has " + ", ".join(matched))
-        scored.append({"venue_id": v["venue_id"], "name": v["name"], "category": v["category"], "description": v["description"], "capacity": cap, "requires_approval": v["requires_approval"],
-                       "facilities": have, "matched_facilities": matched, "match_score": min(score, 100), "reasons": reasons, "available_in_window": free if window else None,
-                       "availability": ("Available at the requested time" if free else None) if window else "Select a date and time to check availability",
-                       "suitability": f"{min(score, 100)}% match - " + "; ".join(reasons)})
-    scored.sort(key=lambda x: (-x["match_score"], x["capacity"]))
-    return {"query": description, "attendees": attendees, "venue_type": venue_type or None, "recommendations": scored[:5], "excluded": excluded,
-            "guidance": (f"Best match: {scored[0]['name']} ({scored[0]['match_score']}% match)." if scored
-                         else "No venue matches all your requirements. Try fewer participants, a different venue type or another time.")}
+    with db.tx() as cur:
+        cur.execute("SELECT * FROM venues WHERE is_active AND category <> 'sports'" + (" AND category = %s" if venue_type else "") + " ORDER BY venue_id",
+                    ((venue_type,) if venue_type else ()))
+        venues = [dict(r) for r in cur.fetchall()]
+        for v in venues:
+            cap = v["capacity"] or 0
+            name = v["name"]
+            if cap < attendees:
+                excluded.append({"venue_id": v["venue_id"], "name": name, "reason": f"holds {cap}, you expect {attendees}"}); continue
+            if need_access and v.get("wheelchair_accessible") is False:
+                excluded.append({"venue_id": v["venue_id"], "name": name, "reason": "no step-free access"}); continue
+            pending = 0
+            if window:
+                if not _open(v, *window):
+                    excluded.append({"venue_id": v["venue_id"], "name": name, "reason": f"closed at that time (open {v['open_from'].strftime('%H:%M')}-{v['open_until'].strftime('%H:%M')})"})
+                    continue
+                cur.execute("""SELECT 1 FROM bookings WHERE venue_id=%s AND status IN ('approved','pending','checked_in') AND tsrange(start_ts,end_ts) && tsrange(%s,%s)""",
+                            (v["venue_id"], *window))
+                if cur.fetchone():
+                    excluded.append({"venue_id": v["venue_id"], "name": name, "reason": "already booked at that time",
+                                     "next_free": _next_free(cur, v, window[0], hours)}); continue
+                # requests still waiting for approval do not block the venue, but the student should know
+                cur.execute("""SELECT COUNT(*) AS n FROM society_requisitions WHERE venue_id=%s AND status IN ('pending_advisor_approval','pending_admin_approval')
+                               AND tsrange(booking_date + start_time::time, booking_date + start_time::time + make_interval(mins => (duration_hours * 60)::int)) && tsrange(%s,%s)""",
+                            (v["venue_id"], *window))
+                pending = cur.fetchone()["n"]
+            util = attendees / cap
+            fit = 35 if util >= 0.6 else 28 if util >= 0.4 else 18 if util >= 0.25 else 8
+            reasons = [f"seats {cap} for {attendees} ({round(100 * util)}% full)"]
+            types = {t.strip() for t in (v.get("event_types") or "").split(",") if t.strip()}
+            if event and event in types:
+                suit = 30; reasons.append(f"suited to {event} events")
+            elif event and types & RELATED.get(event, set()):
+                suit = 15; reasons.append(f"also used for {', '.join(sorted(types & RELATED.get(event, set())))}")
+            else:
+                suit = 0 if event else 15
+            have = _tokens(v)
+            matched = {w: _has(w, have) for w in wants}
+            got = sorted({m for m in matched.values() if m})
+            missing = [w for w, m in matched.items() if not m]
+            fac = round(25 * (len(got) / len(wants))) if wants else 10
+            if got:
+                reasons.append("has " + ", ".join(x.replace("_", " ") for x in got))
+            if need_access and v.get("wheelchair_accessible"):
+                reasons.append("step-free access")
+            score = min(100, fit + suit + fac + (5 if v.get("wheelchair_accessible") else 0) - (5 * min(pending, 2)))
+            if window:
+                availability = "Free at the requested time" + (f" ({pending} other request{'s' if pending > 1 else ''} awaiting approval)" if pending else "")
+            else:
+                availability = "Choose a date and time to check availability"
+            scored.append({"venue_id": v["venue_id"], "name": name, "category": v["category"], "building": v.get("building"), "description": v["description"],
+                           "capacity": cap, "requires_approval": v["requires_approval"], "facilities": sorted(have), "matched_facilities": got,
+                           "missing_facilities": missing, "accessible": v.get("wheelchair_accessible"), "accessibility_notes": v.get("accessibility_notes"),
+                           "restrictions": v.get("restrictions"), "event_types": sorted(types),
+                           "open_hours": f"{v['open_from'].strftime('%H:%M')}-{v['open_until'].strftime('%H:%M')}" if v.get("open_from") and v.get("open_until") else None,
+                           "match_score": score, "reasons": reasons, "available_in_window": True if window else None, "pending_requests": pending,
+                           "availability": availability, "suitability": f"{score}% match - " + "; ".join(reasons)})
+    scored.sort(key=lambda x: (-x["match_score"], abs(x["capacity"] - attendees), x["venue_id"]))
+    # variety: at most two suggestions from one building unless nothing else fits
+    picked, per_building = [], {}
+    for x in scored:
+        b = x["building"] or x["venue_id"]
+        if per_building.get(b, 0) < 2:
+            picked.append(x); per_building[b] = per_building.get(b, 0) + 1
+        if len(picked) == 5:
+            break
+    for x in scored:
+        if len(picked) == 5:
+            break
+        if x not in picked:
+            picked.append(x)
+    picked.sort(key=lambda x: (-x["match_score"], abs(x["capacity"] - attendees), x["venue_id"]))
+    busy_alt = [e for e in excluded if e.get("next_free")]
+    if picked:
+        guidance = f"Best match: {picked[0]['name']} ({picked[0]['match_score']}% match)."
+        if picked[0]["missing_facilities"]:
+            guidance += f" It does not list: {', '.join(picked[0]['missing_facilities'])}."
+    else:
+        guidance = "No venue matches all your requirements. Try fewer participants, a different venue type or another time."
+        if busy_alt:
+            guidance += f" {busy_alt[0]['name']} is free from {busy_alt[0]['next_free']} that day."
+    return {"query": description, "attendees": attendees, "event_type": event, "venue_type": venue_type or None, "needs_step_free_access": need_access,
+            "recommendations": picked, "excluded": excluded, "guidance": guidance}
 
 
 # ── Society requisitions with multi-tier approval ───────────
@@ -256,6 +417,9 @@ def submit_requisition(actor: Actor, venue_id: str, event_title: str, booking_da
             raise RuleViolation("Sports facilities are reserved through Sports Booking, not venue reservations.")
         if att > v["capacity"]:
             raise RuleViolation(f"{v['name']} holds at most {v['capacity']} people; {att} were requested.", code="capacity_exceeded")
+        if v.get("open_from") and v.get("open_until") and not (v["open_from"] <= t and end_dt.time() <= v["open_until"] and end_dt.date() == d):
+            raise RuleViolation(f"{v['name']} is open {v['open_from'].strftime('%H:%M')}-{v['open_until'].strftime('%H:%M')}; please choose a time within those hours.",
+                                code="venue_closed")
         cur.execute("SELECT COUNT(*) AS n FROM society_requisitions WHERE applicant_id=%s AND status IN ('pending_advisor_approval','pending_admin_approval')", (actor.user_id,))
         if cur.fetchone()["n"] >= max_open:
             raise RuleViolation(f"You already have {max_open} reservations awaiting approval. Please wait for a decision before submitting more.")

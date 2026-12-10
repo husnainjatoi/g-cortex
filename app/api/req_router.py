@@ -72,6 +72,14 @@ class VenueBody(BaseModel):
     description: str = ""
     requires_approval: bool = True
     exclusive: bool = True
+    building: str | None = Field(default=None, max_length=100)
+    wheelchair_accessible: bool | None = None
+    accessibility_notes: str | None = Field(default=None, max_length=500)
+    equipment: str | None = Field(default=None, max_length=500)
+    event_types: str | None = Field(default=None, max_length=500)
+    restrictions: str | None = Field(default=None, max_length=500)
+    open_from: str | None = Field(default=None, max_length=5)
+    open_until: str | None = Field(default=None, max_length=5)
 
 
 class VenuePatch(BaseModel):
@@ -83,6 +91,14 @@ class VenuePatch(BaseModel):
     requires_approval: bool | None = None
     is_active: bool | None = None
     exclusive: bool | None = None
+    building: str | None = Field(default=None, max_length=100)
+    wheelchair_accessible: bool | None = None
+    accessibility_notes: str | None = Field(default=None, max_length=500)
+    equipment: str | None = Field(default=None, max_length=500)
+    event_types: str | None = Field(default=None, max_length=500)
+    restrictions: str | None = Field(default=None, max_length=500)
+    open_from: str | None = Field(default=None, max_length=5)
+    open_until: str | None = Field(default=None, max_length=5)
 
 
 class SocietyBody(BaseModel):
@@ -113,6 +129,10 @@ class EquipmentBody(BaseModel):
     lab: str
     category: str = ""
     condition: str = "good"
+    model: str | None = Field(default=None, max_length=120)
+    quantity: int | None = Field(default=None, ge=1, le=10000)
+    unit: str | None = Field(default=None, max_length=20)
+    description: str | None = Field(default=None, max_length=1000)
 
 
 class EquipmentPatch(BaseModel):
@@ -121,6 +141,10 @@ class EquipmentPatch(BaseModel):
     category: str | None = None
     condition: str | None = None
     status: str | None = None
+    model: str | None = Field(default=None, max_length=120)
+    quantity: int | None = Field(default=None, ge=1, le=10000)
+    unit: str | None = Field(default=None, max_length=20)
+    description: str | None = Field(default=None, max_length=1000)
 
 
 # ── Venues & societies ──
@@ -270,8 +294,13 @@ def auto_release(actor: Actor = Depends(current_actor)):
 
 # ── Equipment ──
 @router.get("/equipment")
-def list_equipment(status: str | None = None, lab: str | None = None, q: str | None = None, actor: Actor = Depends(current_actor)):
-    return equipment.list_equipment(actor, status, lab, q)
+def list_equipment(status: str | None = None, lab: str | None = None, q: str | None = None, category: str | None = None, actor: Actor = Depends(current_actor)):
+    return equipment.list_equipment(actor, status, lab, q, category)
+
+
+@router.get("/equipment/summary")
+def equipment_summary(actor: Actor = Depends(current_actor)):
+    return equipment.inventory_summary(actor)
 
 
 @router.get("/equipment/mine")
@@ -301,7 +330,7 @@ def return_item(barcode: str, body: ReturnBody, actor: Actor = Depends(current_a
 
 @router.post("/equipment")
 def create_equipment(body: EquipmentBody, actor: Actor = Depends(current_actor)):
-    return equipment.create_equipment(actor, **body.model_dump())
+    return equipment.create_equipment(actor, **body.model_dump(exclude_none=True))
 
 
 @router.put("/equipment/{barcode}")

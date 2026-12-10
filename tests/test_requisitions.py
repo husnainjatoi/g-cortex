@@ -97,9 +97,12 @@ def test_requisition_visibility_and_cancel(actors, at):
 
 def test_venue_recommender_natural_language(actors):
     r = rq.recommend_venue(actors["s3"], "hackathon with coding and a projector", 40, "projector")
-    assert r["recommendations"][0]["venue_id"] in ("LAB_SE", "LAB_MEDS")
+    top = r["recommendations"][0]
+    assert r["event_type"] == "hackathon" and "hackathon" in top["event_types"] and top["category"] == "lab"          # a computer lab suited to hackathons
+    assert {"projector"} & set(top["matched_facilities"]) and top["capacity"] >= 40
     big = rq.recommend_venue(actors["s3"], "annual cultural festival concert", 400)
-    assert big["recommendations"][0]["venue_id"] == "OAT_MAIN" and all(x["capacity"] >= 400 for x in big["recommendations"])
+    assert big["recommendations"][0]["venue_id"] in ("OAT_MAIN", "AHA_AUDI", "SPORTS_HALL") and all(x["capacity"] >= 400 for x in big["recommendations"])
+    assert all("cultural" in x["event_types"] for x in big["recommendations"])
     with pytest.raises(ValidationFailed):
         rq.recommend_venue(actors["s3"], "x", 0)
 

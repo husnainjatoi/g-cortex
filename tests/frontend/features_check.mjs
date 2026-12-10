@@ -73,7 +73,7 @@ if (scenario === 'student') {
   await fill('input[name=description]', 'seminar with a projector and microphone'); await fill('input[name=attendees]', '40'); await p.click('.card .btn.primary'); await sleep(1200);
   const rec = await p.evaluate(() => ({ cards: document.querySelectorAll('.venue-card').length, txt: document.body.innerText }));
   check('recommend_cards_rendered', rec.cards > 0 && !/\[object/i.test(rec.txt), rec);
-  check('recommend_card_content', await p.evaluate(() => { const c = document.querySelector('.venue-card'); return /Capacity \d+/.test(c.innerText) && /Suitability/.test(c.innerText) && /Availability/.test(c.innerText) && !!c.querySelector('button[data-venue]'); }));
+  check('recommend_card_content', await p.evaluate(() => { const c = document.querySelector('.venue-card'); return /\d+ seats/.test(c.innerText) && /\d+% match/.test(c.innerText) && /seats \d+ for \d+/.test(c.innerText) && /Availability/.test(c.innerText) && !!c.querySelector('button[data-venue]'); }));
   await fill('input[name=attendees]', '99999'); await p.click('.card .btn.primary'); await sleep(900);
   check('recommend_too_many_friendly', !TECH.test(await text('.content')) , await text('.content'));
   await fill('input[name=attendees]', '40'); await p.click('.card .btn.primary'); await sleep(1200);

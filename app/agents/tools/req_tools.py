@@ -156,11 +156,26 @@ def list_available_equipment(search: str = "", status: str = "") -> dict:
     status='in_custody' or 'under_repair' for what is unavailable.
 
     Args:
-        search: Optional text (name, barcode, category), e.g. 'FPGA' or 'oscilloscope'.
+        search: Optional words (name, model, barcode, category, lab), e.g. 'FPGA', 'oscilloscope' or 'arduino embedded'.
         status: Optional filter: available, in_custody, under_repair.
     """
     rows = equipment.list_equipment(context().actor, status=status or None, q=search or None)
-    return {"ok": True, "count": len(rows), "equipment": [{k: r[k] for k in ("barcode", "name", "lab", "status", "condition", "due_date", "overdue", "custodian_id", "custodian_name") if k in r} for r in rows]}
+    keys = ("barcode", "name", "lab", "category", "status", "condition", "quantity", "unit", "due_date", "overdue", "custodian_id", "custodian_name")
+    if len(rows) <= 25:
+        return {"ok": True, "count": len(rows), "equipment": [{k: r[k] for k in keys if k in r} for r in rows]}
+    # a large inventory: per-category counts plus a varied sample (one item per category first), so the answer stays readable
+    by_cat: dict[str, list] = {}
+    for r in rows:
+        by_cat.setdefault(r["category"] or "Other", []).append(r)
+    sample, i = [], 0
+    while len(sample) < 25 and any(i < len(v) for v in by_cat.values()):
+        for v in by_cat.values():
+            if i < len(v) and len(sample) < 25:
+                sample.append(v[i])
+        i += 1
+    return {"ok": True, "count": len(rows), "by_category": {c: len(v) for c, v in sorted(by_cat.items())},
+            "equipment": [{k: r[k] for k in keys if k in r} for r in sample],
+            "note": "Sample only. Show a few items with their barcodes, give the category counts, and offer to search for a specific item."}
 
 
 @tool

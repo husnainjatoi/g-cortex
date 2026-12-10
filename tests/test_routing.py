@@ -5,6 +5,7 @@ equipment vocabulary and routed 'borrow an FPGA development board' to the Course
 every layer: the generated prompt, the deterministic classifier, the real model, and the end-to-end database effects.
 """
 import os
+import re
 import time
 
 import pytest
@@ -108,7 +109,7 @@ def test_equipment_request_lifecycle_through_assistant(app):
     chat = Chat(web)
     # 1. availability search -> routed to requisition, answer comes from real inventory
     out = chat.say("Show me the available lab equipment.")
-    assert out["routed_to"] == [REQ] and "BAR-" in out["reply"]
+    assert out["routed_to"] == [REQ] and re.search(r"\b(BAR|GIK)-[A-Z0-9-]+", out["reply"]), out["reply"]    # barcodes from the real inventory
     # 2. unavailable items (seed has none in custody after reset) -> still routed correctly
     assert chat.say("Which lab equipment is currently unavailable?")["routed_to"] == [REQ]
     # 3. borrow by description -> staged, nothing written yet

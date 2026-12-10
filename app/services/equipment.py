@@ -12,14 +12,18 @@ EQUIPMENT_RETURNED = "equipment.returned"
 CONDITIONS = ("good", "fair", "damaged")
 
 
-def list_equipment(actor: Actor, status: str | None = None, lab: str | None = None, q: str | None = None) -> list[dict]:
+def list_equipment(actor: Actor, status: str | None = None, lab: str | None = None, q: str | None = None, category: str | None = None) -> list[dict]:
     where, params = [], []
     if status:
         where.append("e.status=%s"); params.append(status)
     if lab:
         where.append("e.lab ILIKE %s"); params.append(f"%{lab}%")
-    if q:
-        where.append("(e.name ILIKE %s OR e.barcode ILIKE %s OR e.category ILIKE %s)"); params += [f"%{q}%"] * 3
+    if category:
+        where.append("e.category=%s"); params.append(category)
+    if q:                                            # every word must match somewhere (name, model, barcode, category, lab or description)
+        for word in q.split()[:6]:
+            where.append("(e.name ILIKE %s OR e.barcode ILIKE %s OR e.category ILIKE %s OR COALESCE(e.model,'') ILIKE %s OR e.lab ILIKE %s OR COALESCE(e.description,'') ILIKE %s)")
+            params += [f"%{word}%"] * 6
     rows = db.query(f"""SELECT e.*, u.full_name AS custodian_name FROM lab_equipment e LEFT JOIN users u ON u.user_id=e.custodian_id
                         {('WHERE ' + ' AND '.join(where)) if where else ''} ORDER BY e.lab, e.barcode""", params)
     today = clock.today()
@@ -28,6 +32,19 @@ def list_equipment(actor: Actor, status: str | None = None, lab: str | None = No
         if not (actor.has_scope("requisition") or r["custodian_id"] == actor.user_id):
             r["custodian_id"] = None; r["custodian_name"] = None; r["purpose"] = None  # custody details are private
     return rows
+
+
+def inventory_summary(actor: Actor) -> dict:
+    """Counts for the inventory page: per category and lab, how many assets exist and how many can be borrowed now."""
+    rows = db.query("""SELECT category, lab, COUNT(*) AS total, COUNT(*) FILTER (WHERE status='available' AND condition <> 'damaged') AS available
+                       FROM lab_equipment WHERE status <> 'retired' GROUP BY 1, 2 ORDER BY 1, 2""")
+    cats: dict[str, dict] = {}
+    for r in rows:
+        c = cats.setdefault(r["category"] or "Other", {"category": r["category"] or "Other", "total": 0, "available": 0, "labs": []})
+        c["total"] += r["total"]; c["available"] += r["available"]; c["labs"].append(r["lab"])
+    labs = sorted({r["lab"] for r in rows})
+    return {"total": sum(c["total"] for c in cats.values()), "available": sum(c["available"] for c in cats.values()),
+            "categories": sorted(cats.values(), key=lambda c: c["category"]), "labs": labs}
 
 
 def lookup(actor: Actor, barcode: str) -> dict:
@@ -115,18 +132,34 @@ def return_equipment(actor: Actor, barcode: str, condition: str = "good", note: 
 
 
 @op("equipment.create", "equipment", "barcode")
-def create_equipment(actor: Actor, barcode: str, name: str, lab: str, category: str = "", condition: str = "good") -> dict:
+def _quantity(v) -> int:
+    try:
+        q = int(v)
+    except (TypeError, ValueError):
+        raise ValidationFailed("Quantity must be a whole number.")
+    if not 1 <= q <= 10000:
+        raise ValidationFailed("Quantity must be between 1 and 10,000.")
+    return q
+
+
+def create_equipment(actor: Actor, barcode: str, name: str, lab: str, category: str = "", condition: str = "good",
+                     model: str = "", quantity: int = 1, unit: str = "unit", description: str = "") -> dict:
     actor.require_scope("requisition")
     code = (barcode or "").upper().strip()
     if not code or len(code) > 30 or not (name or "").strip() or not (lab or "").strip():
         raise ValidationFailed("Barcode, name and lab are required.")
+    if len(name.strip()) > 150 or len(lab.strip()) > 100:
+        raise ValidationFailed("Name (150) or lab (100) is too long.")
     if condition not in CONDITIONS:
         raise ValidationFailed("Invalid condition.")
+    qty = _quantity(quantity)
     with db.tx() as cur:
         cur.execute("SELECT 1 FROM lab_equipment WHERE barcode=%s", (code,))
         if cur.fetchone():
             raise Conflict(f"Barcode {code} already exists.")
-        cur.execute("INSERT INTO lab_equipment (barcode, name, lab, category, condition) VALUES (%s,%s,%s,%s,%s)", (code, name.strip(), lab.strip(), category, condition))
+        cur.execute("""INSERT INTO lab_equipment (barcode, name, lab, category, condition, model, quantity, unit, description, data_source)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'admin')""",
+                    (code, name.strip(), lab.strip(), category, condition, (model or "").strip()[:120] or None, qty, (unit or "unit").strip()[:20] or "unit", (description or "").strip() or None))
         cur.execute("INSERT INTO equipment_custody_log (barcode, user_id, action, condition, note) VALUES (%s,%s,'admin_update',%s,'added to inventory')", (code, actor.user_id, condition))
         audit.log(cur, actor, "equipment.create", "equipment", code, detail={"name": name, "lab": lab})
     return lookup(actor, code)
@@ -135,8 +168,10 @@ def create_equipment(actor: Actor, barcode: str, name: str, lab: str, category: 
 @op("equipment.update", "equipment", "barcode")
 def update_equipment(actor: Actor, barcode: str, **fields) -> dict:
     actor.require_scope("requisition")
-    allowed = {"name", "lab", "category", "condition", "status"}
+    allowed = {"name", "lab", "category", "condition", "status", "model", "quantity", "unit", "description"}
     f = {k: v for k, v in fields.items() if k in allowed and v not in (None, "")}
+    if "quantity" in f:
+        f["quantity"] = _quantity(f["quantity"])
     code = (barcode or "").upper().strip()
     if "condition" in f and f["condition"] not in CONDITIONS:
         raise ValidationFailed("Invalid condition.")
@@ -150,7 +185,7 @@ def update_equipment(actor: Actor, barcode: str, **fields) -> dict:
         if e["status"] == "in_custody" and "status" in f:
             raise RuleViolation("Item is in student custody; record its return first.")
         if f:
-            cur.execute(f"UPDATE lab_equipment SET {','.join(k + '=%s' for k in f)}, updated_at=now() WHERE barcode=%s", [*f.values(), code])
+            cur.execute(f"UPDATE lab_equipment SET {','.join(k + '=%s' for k in f)}, data_source='admin', updated_at=now() WHERE barcode=%s", [*f.values(), code])
             cur.execute("INSERT INTO equipment_custody_log (barcode, user_id, action, condition, note) VALUES (%s,%s,'admin_update',%s,%s)",
                         (code, actor.user_id, f.get("condition", e["condition"]), str(f)[:255]))
         audit.log(cur, actor, "equipment.update", "equipment", code, detail=f)
