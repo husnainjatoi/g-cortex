@@ -100,6 +100,7 @@ Navigation is a **top bar** (brand left; sections; notifications, assistant and 
 ## Mess billing and security deposit
 GIKI students pay **nothing in advance** (the old rebate model is gone from code, API, UI and assistant). The billing basis is **shared cost**:
 1. Every verified turnstile entry (TOTP QR, single-use, anti-passback) is one consumed meal in `mess_ledger`; duplicates/invalid scans can never be counted.
+   The Mess Office sees every student's estimate for a month under *Mess Administration → Student estimates* (`GET /api/mess/admin/estimates`), computed by the same rule as the student's own view.
 2. The Mess Office records the **total food expenditure of a month once** (*Mess Administration → Food expenditure*). There is exactly one active record per month (database unique index); a **correction** needs a reason, keeps the old figure as `superseded`, records who changed it and is audited. Months that already have invoices are locked.
 3. **Estimated bill per student = total food expenditure ÷ number of distinct verified students who used the mess in that month.** The denominator is counted by the backend from `mess_ledger`; the website and the assistant only display the backend result. Estimates are labelled *ESTIMATE – not an invoice* with the mandated disclaimer, and when expenditure or attendance is missing the page says so instead of inventing a number.
 4. After month end, **invoices** are generated from the same figures (once per student and month, immutable by database trigger). Corrections are signed, reasoned, audited **adjustments**. Payment tracking: challan → student submits the bank receipt reference → Mess Office verifies/rejects. No card/bank processing.
@@ -138,7 +139,7 @@ gate-pass sync is recorded for security reference; equipment damage → admin al
 | Interest-based elective recommendation | `courses.recommend_electives` (keyword relevance over course topics, eligibility-aware) |
 | What-if degree/minor simulator | `courses.what_if` (single/combined minors, hypothetical courses, blockers, overlaps) |
 | “Ask GIKI” RAG policy engine | `services/knowledge.py` — pgvector + full-text retrieval over official giki.edu.pk documents with citations |
-| TOTP dynamic QR gatekeeping | `mess.generate_qr / verify_entry` — HMAC-SHA1 TOTP (30 s), single-use redemption table, anti-passback |
+| TOTP dynamic QR gatekeeping | `mess.generate_qr / verify_entry` — HMAC-SHA1 TOTP (30 s) on a per-meal QR issuance (`mess_qr_issuances`): regenerate while unscanned (old QR stops working), no new QR once the meal is recorded, single redemption, anti-passback |
 | ~~Automated rebate ledgering~~ → monthly billing | `services/billing.py` (retired rebates; see *Mess billing*) |
 | Gate-pass synchronisation | `POST /api/mess/gate-pass-sync` (gate controller key or Mess Office; informational) |
 | Predictive demand forecasting | `mess.forecast` — weighted same-weekday moving average of real entries minus approved mess-outs |

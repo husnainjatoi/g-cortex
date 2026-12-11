@@ -194,6 +194,23 @@ def month_cost_summary(actor: Actor, month: str | None = None) -> dict:
             "estimated_per_student_pkr": float(c["per_student"]) if c["per_student"] is not None else None, "expense_entries": c["expense_entries"], "expenditure_updated_at": c["updated_at"], "disclaimer": ESTIMATE_DISCLAIMER}
 
 
+ESTIMATE_STATES = ("estimated", "not_participating", "unavailable", "finalized")
+
+
+def _estimate_state(days: int, cost: dict, inv: dict | None) -> tuple[str, float | None]:
+    """The ONE rule for a student's monthly figure, shared by the student view and the Mess Office listing.
+    finalized: the month is invoiced -> invoice total. not_participating: no verified meals -> not part of the shared cost
+    (nothing to pay; None while the expenditure is unknown). unavailable: has meals but the month's expenditure is not
+    recorded. estimated: total food expenditure / distinct students with verified meals."""
+    if inv:
+        return "finalized", inv["total_pkr"]
+    if days == 0:
+        return "not_participating", (0.0 if cost["per_student"] is not None else None)
+    if cost["per_student"] is None:
+        return "unavailable", None
+    return "estimated", float(cost["per_student"])
+
+
 def estimate_bill(actor: Actor, student_id: str | None = None, month: str | None = None) -> dict:
     """ESTIMATE for a month = total food expenditure / distinct students who used the mess in that same month (both from live data),
     or, when the month has already been invoiced, the finalized invoice. An estimate is never a liability and never a bill."""
@@ -212,8 +229,10 @@ def estimate_bill(actor: Actor, student_id: str | None = None, month: str | None
                "total_food_expenditure_pkr": float(cost["total_expenditure"]), "students_using_mess": cost["students_using"], "estimated_per_student_pkr": float(cost["per_student"]) if cost["per_student"] is not None else None,
                "expense_entries": cost["expense_entries"], "expenditure_updated_at": cost["updated_at"], "lines": [],
                "previous_invoice": ({k: prev[k] for k in ("invoice_no", "billing_month_label", "total_pkr", "balance_pkr", "status", "due_date")} if prev else None)}
+        state, amount = _estimate_state(days, cost, inv)
+        out.update(status=state, participating=days > 0, meals_total=len(rows))
         if inv:
-            out.update(kind="finalized", amount_pkr=inv["total_pkr"], invoice=inv, lines=inv["lines"],
+            out.update(kind="finalized", amount_pkr=amount, invoice=inv, lines=inv["lines"],
                        explanation=f"Finalized invoice {inv['invoice_no']} for {out['month']}: PKR {inv['total_pkr']:.2f} (balance PKR {inv['balance_pkr']:.2f}, {inv['status']}). This is the confirmed amount; estimates no longer apply to this month.")
             return out
         out.update(kind="estimate", invoice=None)
@@ -223,7 +242,7 @@ def estimate_bill(actor: Actor, student_id: str | None = None, month: str | None
                                   + " Estimate = total food expenditure / students using the mess.")
             return out
         per = float(cost["per_student"])
-        out["amount_pkr"] = per if days > 0 else 0.0
+        out["amount_pkr"] = amount
         out["lines"] = [{"label": "Total food expenditure", "amount_pkr": float(cost["total_expenditure"])}, {"label": "Students using the mess", "count": cost["students_using"]},
                         {"label": "Share per student", "amount_pkr": per}]
         calc = f"PKR {float(cost['total_expenditure']):,.2f} / {cost['students_using']} students = PKR {per:,.2f}"
@@ -236,6 +255,42 @@ def meals_detail(actor: Actor, student_id: str | None = None, month: str | None 
     sid = actor.resolve_student(student_id, "mess")
     with db.tx() as cur:
         return _consumption(cur, sid, month_start(month))
+
+
+def estimates_overview(actor: Actor, month: str | None = None) -> dict:
+    """Mess Office: every student's figure for one month, from the same rule as the student's own view (_estimate_state).
+    Lists active students plus any inactive student who ate that month."""
+    actor.require_scope("mess")
+    ms = month_start(month)
+    with db.tx() as cur:
+        cost = _cost_share(cur, ms)
+        cur.execute("""SELECT u.user_id, u.full_name, u.is_active, p.program,
+                              COUNT(l.entry_id) AS meals_total, COUNT(DISTINCT l.meal_date) AS days_consumed,
+                              COUNT(l.entry_id) FILTER (WHERE l.meal_type='breakfast') AS breakfast,
+                              COUNT(l.entry_id) FILTER (WHERE l.meal_type='lunch') AS lunch,
+                              COUNT(l.entry_id) FILTER (WHERE l.meal_type='dinner') AS dinner
+                       FROM users u LEFT JOIN student_profiles p USING (user_id)
+                       LEFT JOIN mess_ledger l ON l.user_id=u.user_id AND l.status='consumed' AND l.meal_date BETWEEN %s AND %s
+                       WHERE u.role='student'
+                       GROUP BY u.user_id, u.full_name, u.is_active, p.program
+                       HAVING u.is_active OR COUNT(l.entry_id) > 0
+                       ORDER BY u.full_name, u.user_id""", (ms, _month_end(ms)))
+        people = cur.fetchall()
+        cur.execute("SELECT invoice_id, user_id FROM mess_invoices WHERE billing_month=%s", (ms,))
+        invoices = {r["user_id"]: _invoice(cur, r["invoice_id"]) for r in cur.fetchall()}
+    rows, counts = [], {k: 0 for k in ESTIMATE_STATES}
+    for r in people:
+        inv = invoices.get(r["user_id"])
+        state, amount = _estimate_state(r["days_consumed"], cost, inv)
+        counts[state] += 1
+        rows.append({"student_id": r["user_id"], "registration_no": r["user_id"], "full_name": r["full_name"], "program": r["program"], "is_active": r["is_active"],
+                     "days_consumed": r["days_consumed"], "meals_total": r["meals_total"],
+                     "meals": {"breakfast": r["breakfast"], "lunch": r["lunch"], "dinner": r["dinner"]},
+                     "status": state, "amount_pkr": amount, "invoice_no": inv["invoice_no"] if inv else None})
+    return {"month": ms.strftime("%Y-%m"), "label": ms.strftime("%B %Y"),
+            "total_food_expenditure_pkr": float(cost["total_expenditure"]) if cost["expense_entries"] else None, "expense_entries": cost["expense_entries"],
+            "students_using_mess": cost["students_using"], "estimated_per_student_pkr": float(cost["per_student"]) if cost["per_student"] is not None else None,
+            "expenditure_updated_at": cost["updated_at"], "counts": counts, "students": rows, "disclaimer": ESTIMATE_DISCLAIMER}
 
 
 # ── Invoices ────────────────────────────────────────────────

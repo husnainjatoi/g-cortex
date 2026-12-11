@@ -4,7 +4,7 @@ import { h, put, clear, clearFieldErrors, showFieldErrors, table, badge, tabs, m
 export async function render(root, ctx) {
   root.append(pageHead('Mess Administration', 'Rates, monthly invoicing, payment verification, security deposits, final clearance, attendance and menu.'));
   const holder = h('div'); root.append(holder);
-  tabs(holder, [{ key: 'x', label: 'Food expenditure', render: () => expenditure(ctx) }, { key: 'b', label: 'Billing & rates', render: () => billing(ctx) }, { key: 'p', label: 'Payments to verify', render: () => payments(ctx) }, { key: 'd', label: 'Security deposits', render: () => deposits(ctx) },
+  tabs(holder, [{ key: 'x', label: 'Food expenditure', render: () => expenditure(ctx) }, { key: 'e', label: 'Student estimates', render: estimates }, { key: 'b', label: 'Billing & rates', render: () => billing(ctx) }, { key: 'p', label: 'Payments to verify', render: () => payments(ctx) }, { key: 'd', label: 'Security deposits', render: () => deposits(ctx) },
     { key: 'c', label: 'Final clearance', render: () => clearances(ctx) }, { key: 'a', label: 'Attendance', render: attendance }, { key: 'm', label: 'Menu & nutrition', render: menu }, { key: 'f', label: 'Demand forecast', render: forecast }, { key: 'g', label: 'Gate-pass sync', render: gate }]);
 }
 
@@ -143,4 +143,46 @@ async function expenditure(ctx) {
       catch (e) { if (e.fields && showFieldErrors(body, e.fields)) return false; throw e; } } }] });
   }
   return wrap;
+}
+
+
+// Every student's estimated monthly bill. All figures (including each student's status and amount) come from the billing service;
+// this screen only filters and sorts the rows it receives.
+const EST_LABEL = { estimated: 'estimated', not_participating: 'no verified meals', unavailable: 'expenditure not recorded', finalized: 'invoiced' };
+const EST_KIND = { estimated: 'info', not_participating: 'mute', unavailable: 'warn', finalized: 'ok' };
+async function estimates() {
+  const now = new Date(); const wrap = h('div'); const head = h('div'); const list = h('div'); let data = null, seq = 0;
+  const month = h('input', { name: 'estimate_month', type: 'month', value: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`, 'aria-label': 'Billing month' });
+  const search = h('input', { name: 'estimate_search', type: 'search', placeholder: 'Name or registration no.', 'aria-label': 'Search students' });
+  const status = select([['', 'All students'], ['estimated', 'Estimated'], ['not_participating', 'No verified meals'], ['unavailable', 'Expenditure not recorded'], ['finalized', 'Invoiced']], '');
+  const sort = select([['name', 'Sort: name'], ['reg', 'Sort: registration no.'], ['meals', 'Sort: most meals'], ['amount', 'Sort: highest amount']], 'name');
+  status.setAttribute('aria-label', 'Filter by status'); sort.setAttribute('aria-label', 'Sort students');
+  const amountCell = r => r.amount_pkr == null ? h('span', { class: 'muted' }, 'not available') : r.status === 'not_participating' ? h('span', { class: 'muted' }, 'no charge') : h('b', null, money(r.amount_pkr));
+  function drawList() {
+    if (!data) return;
+    const q = search.value.trim().toLowerCase();
+    let rows = data.students.filter(r => (!status.value || r.status === status.value) && (!q || r.full_name.toLowerCase().includes(q) || r.registration_no.toLowerCase().includes(q)));
+    const by = { name: (a, b) => a.full_name.localeCompare(b.full_name), reg: (a, b) => a.registration_no.localeCompare(b.registration_no), meals: (a, b) => b.meals_total - a.meals_total, amount: (a, b) => (b.amount_pkr ?? -1) - (a.amount_pkr ?? -1) }[sort.value];
+    rows = rows.slice().sort(by);
+    put(list, h('p', { class: 'small muted', id: 'estimate-count' }, `${rows.length} of ${data.students.length} students shown`),
+      table([{ label: 'Student', render: r => h('div', null, h('b', null, r.full_name), r.program ? h('div', { class: 'small muted' }, r.program) : null) }, { label: 'Reg. no.', key: 'registration_no' },
+        { label: 'Days', key: 'days_consumed' }, { label: 'Verified meals', render: r => r.meals_total ? `${r.meals_total} (B ${r.meals.breakfast} · L ${r.meals.lunch} · D ${r.meals.dinner})` : '0' },
+        { label: 'Monthly bill', render: amountCell }, { label: 'Status', render: r => badge(EST_LABEL[r.status], EST_KIND[r.status]) }], rows, { empty: 'No students match.' }));
+  }
+  async function load() {
+    const mine = ++seq;
+    try {
+      const d = await api.get('/api/mess/admin/estimates' + qs({ month: month.value }));
+      if (mine !== seq) return; data = d;
+      const calc = d.estimated_per_student_pkr != null
+        ? h('div', { class: 'alert info', id: 'estimate-summary' }, h('b', null, `${d.label}: ${money(d.total_food_expenditure_pkr)} ÷ ${d.students_using_mess} students = ${money(d.estimated_per_student_pkr)} per participating student. `), 'Students without verified meals are not part of the shared cost. Estimates change if the expenditure is corrected; invoiced months show the invoice.')
+        : h('div', { class: 'alert warn', id: 'estimate-summary' }, h('b', null, `${d.label}: estimates are not available yet. `), d.expense_entries ? 'No student has a verified meal entry this month.' : 'The Mess Office has not recorded this month\'s food expenditure.');
+      put(head, calc, h('div', { class: 'row', style: 'margin:8px 0;gap:8px;flex-wrap:wrap' }, Object.entries(d.counts).filter(([, n]) => n).map(([k, n]) => badge(`${EST_LABEL[k]}: ${n}`, EST_KIND[k]))));
+      drawList();
+    } catch (e) { if (mine === seq) put(head, h('div', { class: 'alert warn' }, e.message)); }
+  }
+  month.addEventListener('change', load); search.addEventListener('input', drawList); status.addEventListener('change', drawList); sort.addEventListener('change', drawList);
+  wrap.append(h('div', { class: 'card' }, h('h2', null, 'Estimated monthly bills by student'),
+    h('div', { class: 'form-grid' }, field('Billing month', month), field('Search', search), field('Status', status), field('Sort', sort)), head, list));
+  load(); return wrap;
 }

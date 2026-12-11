@@ -93,7 +93,7 @@ def reset_state():
     """Each test starts from the seeded reference data with no transactional leftovers."""
     from app import db
     with db.tx() as cur:
-        cur.execute("""TRUNCATE enrollments, mess_out_requests, mess_qr_redemptions, notifications, domain_events, bookings,
+        cur.execute("""TRUNCATE enrollments, mess_out_requests, mess_qr_redemptions, mess_qr_issuances, notifications, domain_events, bookings,
                        society_requisitions, equipment_custody_log, assistant_pending_actions, mess_ledger, event_handler_runs,
                        mess_payments, mess_challans, mess_invoice_adjustments, mess_invoices, mess_deposit_transactions, mess_deposit_accounts, mess_clearances, mess_rates, mess_expenses RESTART IDENTITY CASCADE""")
         cur.execute("DELETE FROM mess_rebates")

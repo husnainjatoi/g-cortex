@@ -27,14 +27,15 @@ async function bill(ctx) {
       fin ? h('div', { class: 'alert ok' }, h('b', null, `FINALIZED invoice for ${b.month}. `), b.explanation)
           : [h('div', { class: 'alert info', id: 'estimate-disclaimer' }, h('b', null, `ESTIMATE for ${b.month} — not an invoice, nothing is payable. `), b.disclaimer), b.amount_pkr == null ? h('div', { class: 'alert warn' }, b.explanation) : null],
       h('div', { class: 'grid g4' },
-        h('div', { class: 'card stat' }, h('div', { class: 'l' }, fin ? 'Invoice total' : 'Estimated bill per student'), h('div', { class: 'v', id: 'bill-amount' }, b.amount_pkr == null ? 'Not available yet' : money(b.amount_pkr)),
-          h('div', { class: 's' }, fin ? `${b.invoice.status} · balance ${money(b.invoice.balance_pkr)}` : 'estimate only')),
+        h('div', { class: 'card stat', id: 'bill-card', 'data-status': b.status }, h('div', { class: 'l' }, fin ? `Invoice total · ${b.month}` : `Your estimated bill · ${b.month}`),
+          h('div', { class: 'v', id: 'bill-amount' }, b.amount_pkr == null ? 'Not available yet' : b.status === 'not_participating' ? 'No charge' : money(b.amount_pkr)),
+          h('div', { class: 's' }, fin ? `${b.invoice.status} · balance ${money(b.invoice.balance_pkr)}` : b.status === 'not_participating' ? 'no verified meals this month' : b.status === 'unavailable' ? 'expenditure not recorded yet' : 'estimate only')),
         h('div', { class: 'card stat' }, h('div', { class: 'l' }, 'Total food expenditure'), h('div', { class: 'v' }, b.expense_entries ? money(b.total_food_expenditure_pkr) : '—'), h('div', { class: 's' }, b.expense_entries ? `recorded ${fmtDate(b.expenditure_updated_at)}` : 'not recorded by the Mess Office yet')),
         h('div', { class: 'card stat' }, h('div', { class: 'l' }, 'Students using the mess'), h('div', { class: 'v' }, b.students_using_mess), h('div', { class: 's' }, 'distinct students with verified entries')),
-        h('div', { class: 'card stat' }, h('div', { class: 'l' }, 'Your meals this month'), h('div', { class: 'v' }, b.days_consumed), h('div', { class: 's' }, `day(s) · ${b.meals.breakfast} breakfast · ${b.meals.lunch} lunch · ${b.meals.dinner} dinner`))),
+        h('div', { class: 'card stat', id: 'bill-attendance' }, h('div', { class: 'l' }, 'Your verified meals'), h('div', { class: 'v' }, b.meals_total ?? 0), h('div', { class: 's' }, `on ${b.days_consumed} day(s) · ${b.meals.breakfast} breakfast · ${b.meals.lunch} lunch · ${b.meals.dinner} dinner`))),
       h('div', { class: 'card' }, h('h2', null, 'How this is calculated'),
         h('p', null, h('b', null, 'Estimated bill per student = total food expenditure ÷ number of distinct verified students using the mess.')),
-        b.expense_entries && b.students_using_mess ? h('p', null, `${money(b.total_food_expenditure_pkr)} ÷ ${b.students_using_mess} students = ${money(b.estimated_per_student_pkr)}${b.days_consumed ? '' : ' (you have no verified meals this month, so your estimate is PKR 0)'}`) : h('p', { class: 'muted' }, 'The calculation appears once the Mess Office has recorded the month\'s food expenditure and at least one student has a verified meal entry.'),
+        b.expense_entries && b.students_using_mess ? h('p', null, `${money(b.total_food_expenditure_pkr)} ÷ ${b.students_using_mess} students = ${money(b.estimated_per_student_pkr)}${b.days_consumed ? '' : ' — you have no verified meals this month, so you are not part of the shared cost and have nothing to pay'}`) : h('p', { class: 'muted' }, 'The calculation appears once the Mess Office has recorded the month\'s food expenditure and at least one student has a verified meal entry.'),
         h('p', { class: 'small muted' }, 'Only verified entries are counted. This figure is calculated by the server; the portal does not compute bills itself.'), b.expenditure_updated_at ? h('p', { class: 'small muted' }, `Expenditure last updated ${fmtDateTime(b.expenditure_updated_at)}.`) : null,
         h('p', { class: 'small' }, h('b', null, 'Your PKR 15,000 security deposit is separate: '), 'it is refundable, is not a prepaid balance and is never used to pay monthly bills automatically.')),
       b.previous_invoice ? h('div', { class: 'card flat' }, h('b', null, 'Previous invoice: '), `${b.previous_invoice.billing_month_label} · ${money(b.previous_invoice.total_pkr)} · ${b.previous_invoice.status} · balance ${money(b.previous_invoice.balance_pkr)}`) : null,
@@ -112,22 +113,32 @@ async function messOut(ctx) {
 }
 
 async function qr() {
-  const wrap = h('div'); const out = h('div'); let timer, meal = '';
+  const wrap = h('div'); const out = h('div'); let timer, seq = 0;
   const sel = select([['', 'Current meal'], 'breakfast', 'lunch', 'dinner'], '');
-  async function load() {
-    clearInterval(timer);
+  const regen = h('button', { class: 'btn', id: 'qr-regenerate', onclick: () => load(true) }, 'Regenerate code');
+  function scanned(e) {
+    const d = e.details || {}; regen.disabled = true;
+    clear(out).append(h('div', { class: 'alert ok', id: 'qr-state', 'data-state': 'redeemed' },
+      h('b', null, `${(d.meal || 'This meal').replace(/^./, c => c.toUpperCase())} already scanned${d.scanned_at ? ' at ' + d.scanned_at : ''}. `),
+      'This meal is recorded, so a new code cannot be generated for it.'));
+  }
+  async function load(regenerate = false) {
+    clearInterval(timer); regen.disabled = false; const mine = ++seq;   // a slower earlier response must not replace the meal chosen later
     try {
-      const r = await api.get('/api/mess/qr' + qs({ meal: sel.value }));
+      const r = regenerate ? await api.post('/api/mess/qr/regenerate', { meal: sel.value || null }) : await api.get('/api/mess/qr' + qs({ meal: sel.value }));
+      if (mine !== seq) return;
+      if (regenerate) toast('New code issued. The previous code no longer works.', 'ok');
       let left = r.expires_in_seconds; const cd = h('b', null, `${left}s`); const bar = h('i', { style: 'width:100%' });
       clear(out).append(h('div', { class: 'qr-box' }, h('div', { html: r.svg }), h('div', { class: 'col' },
         h('div', { class: 'muted small' }, `${r.meal.toUpperCase()} · single-use code`), h('div', { class: 'code' }, r.code.replace(/(\d{4})(\d{4})/, '$1 $2')),
         h('div', null, 'Refreshes in ', cd), h('div', { class: 'bar', style: 'width:230px' }, bar),
+        h('div', { class: 'small', id: 'qr-state', 'data-state': 'issued' }, badge('not scanned', 'warn'), ' You can regenerate this code until it is scanned.'),
         h('p', { class: 'small muted', style: 'max-width:300px' }, 'Show this at the turnstile. The code rotates every 30 seconds and can be redeemed once, so screenshots and card-sharing do not work.'))));
       timer = setInterval(() => { left -= 1; if (!document.body.contains(out)) return clearInterval(timer); cd.textContent = `${Math.max(left, 0)}s`; bar.style.width = `${Math.max(0, 100 * left / r.step_seconds)}%`; if (left <= 0) load(); }, 1000);
-    } catch (e) { clear(out).append(h('div', { class: 'alert warn' }, e.message)); }
+    } catch (e) { if (mine !== seq) return; if (e.code === 'meal_already_redeemed') scanned(e); else clear(out).append(h('div', { class: 'alert warn' }, e.message)); }
   }
-  sel.addEventListener('change', load);
-  wrap.append(h('div', { class: 'card' }, h('div', { class: 'row', style: 'margin-bottom:14px' }, h('div', { style: 'width:200px' }, sel), h('button', { class: 'btn', onclick: load }, 'Refresh code')), out));
+  sel.addEventListener('change', () => load());
+  wrap.append(h('div', { class: 'card' }, h('div', { class: 'row', style: 'margin-bottom:14px' }, h('div', { style: 'width:200px' }, sel), regen), out));
   load(); return wrap;
 }
 

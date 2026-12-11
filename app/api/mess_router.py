@@ -90,8 +90,23 @@ def cancel(request_id: int, actor: Actor = Depends(current_actor)):
 
 @router.get("/qr")
 def qr(meal: str | None = None, actor: Actor = Depends(current_actor)):
-    """Short-lived TOTP QR for dining entry. Call again to refresh."""
+    """Short-lived TOTP QR for dining entry (same QR for the meal; the code rotates every 30 s). Call again to refresh."""
     return mess.generate_qr(actor, meal)
+
+
+class RegenerateBody(BaseModel):
+    meal: str | None = None
+
+
+@router.post("/qr/regenerate")
+def qr_regenerate(body: RegenerateBody, actor: Actor = Depends(current_actor)):
+    """Replace an unscanned QR for this meal; the previous one stops working. Refused once the meal has been recorded."""
+    return mess.generate_qr(actor, body.meal, regenerate=True)
+
+
+@router.get("/qr/status")
+def qr_status(actor: Actor = Depends(current_actor)):
+    return mess.qr_status(actor)
 
 
 @router.post("/verify-entry")
@@ -217,6 +232,12 @@ class DepositPaymentBody(BaseModel):
 
 class ReturnBody(BaseModel):
     return_reference: str = Field(min_length=4, max_length=80)
+
+
+@router.get("/admin/estimates")
+def admin_estimates(month: str | None = None, actor: Actor = Depends(current_actor)):
+    """Every student's estimated (or finalized) bill for one month, computed by the billing service."""
+    return billing.estimates_overview(actor, month)
 
 
 @router.get("/admin/rates")

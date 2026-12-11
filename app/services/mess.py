@@ -268,25 +268,86 @@ def _qr_svg(text: str) -> str:
     return buf.getvalue().decode()
 
 
+def _meal_entry(cur, user_id: str, day, meal: str) -> dict | None:
+    """The verified consumption of this meal, whatever recorded it (turnstile scan or Mess Office entry)."""
+    cur.execute("""SELECT entry_id, created_at, source FROM mess_ledger WHERE user_id=%s AND meal_date=%s AND meal_type=%s AND status='consumed'""",
+                (user_id, day, meal))
+    return cur.fetchone()
+
+
+def _lock_student_qr(cur, user_id: str) -> None:
+    """Serialise QR issue/regenerate/scan for one student (NO KEY UPDATE: foreign-key checks elsewhere are not blocked)."""
+    cur.execute("SELECT 1 FROM users WHERE user_id=%s FOR NO KEY UPDATE", (user_id,))
+
+
+def _redeemed_error(meal: str, entry: dict) -> RuleViolation:
+    at = entry["created_at"].strftime("%H:%M") if entry.get("created_at") else None
+    return RuleViolation(f"Your {meal} has already been recorded{' at ' + at if at else ''}. A new QR code cannot be generated for this meal.",
+                         code="meal_already_redeemed", details={"meal": meal, "state": "redeemed", "scanned_at": at})
+
+
 @op("mess.qr_generate", "qr", "meal")
-def generate_qr(actor: Actor, meal: str | None = None, student_id: str | None = None) -> dict:
+def generate_qr(actor: Actor, meal: str | None = None, student_id: str | None = None, regenerate: bool = False) -> dict:
+    """Show the student's QR for one meal today. The same issuance is reused (the TOTP code still rotates every 30 s);
+    `regenerate` replaces it with a new token, invalidating the old one. Refused once the meal has been recorded."""
     sid = actor.resolve_student(student_id, "mess")
     meal = _meal(meal) if meal else current_meal()
+    day = clock.today()
     with db.tx() as cur:
         _student(cur, sid)
         cur.execute("SELECT 1 FROM daily_menu WHERE meal_period=%s", (meal,))
         if not cur.fetchone():
             raise NotFound("That meal is not served.")
+        _lock_student_qr(cur, sid)
+        entry = _meal_entry(cur, sid, day, meal)
+        if entry:
+            raise _redeemed_error(meal, entry)
+        cur.execute("SELECT issuance_id, token_id, issued_at FROM mess_qr_issuances WHERE user_id=%s AND meal_date=%s AND meal=%s AND status='active'",
+                    (sid, day, meal))
+        iss = cur.fetchone()
+        regenerated = False
+        if iss and regenerate:
+            cur.execute("UPDATE mess_qr_issuances SET status='superseded', closed_at=now() WHERE issuance_id=%s", (iss["issuance_id"],))
+            audit.log(cur, actor, "mess.qr_regenerate", "qr", sid, detail={"meal": meal, "date": str(day), "replaced_issuance": iss["issuance_id"]})
+            iss, regenerated = None, True
+        if not iss:
+            cur.execute("""INSERT INTO mess_qr_issuances (user_id, meal_date, meal, token_id) VALUES (%s,%s,%s,%s)
+                           RETURNING issuance_id, token_id, issued_at""", (sid, day, meal, secrets.token_hex(8)))
+            iss = cur.fetchone()
         now = clock.now().timestamp()
         step = int(now // TOTP_STEP)
         code = _hotp(_secret(cur, sid), step)
-        payload = f"GCQR:{sid}:{meal}:{code}"
-    return {"student_id": sid, "meal": meal, "payload": payload, "code": code, "step": step,
-            "expires_in_seconds": TOTP_STEP - int(now % TOTP_STEP), "step_seconds": TOTP_STEP, "svg": _qr_svg(payload)}
+        payload = f"GCQR:{sid}:{meal}:{iss['token_id']}:{code}"
+    return {"student_id": sid, "meal": meal, "meal_date": str(day), "state": "issued", "regenerated": regenerated, "issued_at": iss["issued_at"],
+            "payload": payload, "code": code, "step": step, "expires_in_seconds": TOTP_STEP - int(now % TOTP_STEP), "step_seconds": TOTP_STEP,
+            "svg": _qr_svg(payload)}
+
+
+def qr_status(actor: Actor, student_id: str | None = None) -> dict:
+    """Today's QR state per meal: available (no code yet), issued (unscanned; can be regenerated) or redeemed (recorded; final)."""
+    sid = actor.resolve_student(student_id, "mess")
+    day = clock.today()
+    with db.tx() as cur:
+        _student(cur, sid)
+        cur.execute("SELECT meal_type, created_at FROM mess_ledger WHERE user_id=%s AND meal_date=%s AND status='consumed'", (sid, day))
+        done = {r["meal_type"]: r["created_at"] for r in cur.fetchall()}
+        cur.execute("SELECT meal FROM mess_qr_issuances WHERE user_id=%s AND meal_date=%s AND status='active'", (sid, day))
+        issued = {r["meal"] for r in cur.fetchall()}
+    meals = [{"meal": m, "state": "redeemed" if m in done else "issued" if m in issued else "available",
+              "scanned_at": done[m].strftime("%H:%M") if m in done and done[m] else None} for m in MEALS]
+    return {"student_id": sid, "date": str(day), "current_meal": current_meal(), "meals": meals}
+
+
+class _Rejected(Exception):
+    def __init__(self, reason: str, user: str | None):
+        super().__init__(reason)
+        self.reason, self.user = reason, user
 
 
 def verify_entry(actor: Actor | None, payload: str, meal: str | None = None, gate_key_ok: bool = False) -> dict:
-    """Turnstile scan. Authorised for Mess Office staff or the gate controller (shared key checked by the API layer)."""
+    """Turnstile scan. Authorised for Mess Office staff or the gate controller (shared key checked by the API layer).
+    Accepts only the student's active QR for this meal today with a current TOTP code; marks it redeemed in the same
+    transaction as the ledger entry, so a meal can be recorded once and a used or replaced QR never works again."""
     if not gate_key_ok:
         if actor is None:
             raise Forbidden("Scanner authentication required.")
@@ -298,39 +359,59 @@ def verify_entry(actor: Actor | None, payload: str, meal: str | None = None, gat
         raise RuleViolation(reason, code="entry_denied")
 
     parts = (payload or "").strip().split(":")
-    if len(parts) != 4 or parts[0] != "GCQR":
+    if len(parts) == 4 and parts[0] == "GCQR":
+        reject("This QR code is out of date. Ask the student to open a new code.", parts[1])
+    if len(parts) != 5 or parts[0] != "GCQR":
         reject("Malformed QR payload.")
-    _, uid, token_meal, code = parts
+    _, uid, token_meal, token_id, code = parts
     meal = _meal(meal) if meal else current_meal()
     if token_meal != meal:
         reject(f"QR was issued for {token_meal}, but the current service is {meal}.", uid)
     now = clock.now().timestamp()
     step_now = int(now // TOTP_STEP)
-    with db.tx() as cur:
-        cur.execute("SELECT is_active FROM users WHERE user_id=%s AND role='student'", (uid,))
-        u = cur.fetchone()
-        if not u or not u["is_active"]:
-            reject("Unknown or inactive student.", uid)
-        cur.execute("SELECT secret FROM mess_totp_secrets WHERE user_id=%s", (uid,))
-        sec = cur.fetchone()
-        matched = None
-        if sec:
-            for st in (step_now, step_now - 1):  # allow one step of clock drift
-                if hmac.compare_digest(_hotp(sec["secret"], st), code):
-                    matched = st
-                    break
-        if matched is None:
-            reject("Invalid or expired QR code.", uid)
-        cur.execute("INSERT INTO mess_qr_redemptions (user_id, meal, step) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING", (uid, meal, matched))
-        if cur.rowcount == 0:
-            reject("This QR code was already used (replay blocked).", uid)
-        cur.execute("""INSERT INTO mess_ledger (user_id, meal_date, meal_type, status, source) VALUES (%s,%s,%s,'consumed','turnstile')
-                       ON CONFLICT (user_id, meal_date, meal_type, status) DO NOTHING""", (uid, clock.today(), meal))
-        if cur.rowcount == 0:
-            cur.connection.rollback()
-            reject(f"Anti-passback: {uid} has already entered for {meal} today.", uid)
-        audit.log(cur, scanner, "mess.entry_scan", "qr", uid, detail={"meal": meal})
-        events.emit(cur, MESS_ENTRY_LOGGED, {"user_id": uid, "meal": meal, "date": str(clock.today())})
+    day = clock.today()
+    try:
+        with db.tx() as cur:
+            cur.execute("SELECT is_active FROM users WHERE user_id=%s AND role='student'", (uid,))
+            u = cur.fetchone()
+            if not u or not u["is_active"]:
+                raise _Rejected("Unknown or inactive student.", uid)
+            _lock_student_qr(cur, uid)
+            cur.execute("SELECT * FROM mess_qr_issuances WHERE token_id=%s FOR UPDATE", (token_id,))
+            iss = cur.fetchone()
+            if not iss or iss["user_id"] != uid or iss["meal"] != meal:
+                raise _Rejected("Invalid or expired QR code.", uid)
+            if iss["status"] == "redeemed":
+                raise _Rejected("This QR code was already used (replay blocked).", uid)
+            if iss["status"] == "superseded":
+                raise _Rejected("This QR code was replaced by a newer one and is no longer valid.", uid)
+            if iss["meal_date"] != day:
+                raise _Rejected("This QR code was issued for another day.", uid)
+            cur.execute("SELECT secret FROM mess_totp_secrets WHERE user_id=%s", (uid,))
+            sec = cur.fetchone()
+            matched = None
+            if sec:
+                for st in (step_now, step_now - 1):  # allow one step of clock drift
+                    if hmac.compare_digest(_hotp(sec["secret"], st), code):
+                        matched = st
+                        break
+            if matched is None:
+                raise _Rejected("Invalid or expired QR code.", uid)
+            cur.execute("""INSERT INTO mess_qr_redemptions (user_id, meal, step, meal_date, issuance_id, qr_id) VALUES (%s,%s,%s,%s,%s,%s)
+                           ON CONFLICT DO NOTHING""", (uid, meal, matched, day, iss["issuance_id"], token_id))
+            if cur.rowcount == 0:
+                raise _Rejected("This QR code was already used (replay blocked).", uid)
+            cur.execute("""INSERT INTO mess_ledger (user_id, meal_date, meal_type, status, source) VALUES (%s,%s,%s,'consumed','turnstile')
+                           ON CONFLICT (user_id, meal_date, meal_type, status) DO NOTHING RETURNING entry_id""", (uid, day, meal))
+            row = cur.fetchone()
+            if not row:
+                raise _Rejected(f"Anti-passback: {uid} has already entered for {meal} today.", uid)
+            cur.execute("UPDATE mess_qr_issuances SET status='redeemed', closed_at=now(), entry_id=%s WHERE issuance_id=%s", (row["entry_id"], iss["issuance_id"]))
+            cur.execute("UPDATE mess_qr_redemptions SET entry_id=%s WHERE issuance_id=%s", (row["entry_id"], iss["issuance_id"]))
+            audit.log(cur, scanner, "mess.entry_scan", "qr", uid, detail={"meal": meal, "issuance_id": iss["issuance_id"]})
+            events.emit(cur, MESS_ENTRY_LOGGED, {"user_id": uid, "meal": meal, "date": str(day)})
+    except _Rejected as r:  # the transaction has rolled back and released its locks before the denial is audited
+        reject(r.reason, r.user)
     return {"status": "access_granted", "turnstile_action": "UNLOCK_MOMENTARY", "student_id": uid, "meal": meal,
             "timestamp": clock.now().isoformat()}
 

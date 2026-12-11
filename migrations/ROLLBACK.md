@@ -62,3 +62,11 @@ touching team or office data: `DELETE FROM venues WHERE data_source='synthetic' 
 and, for equipment never lent out, `DELETE FROM equipment_custody_log WHERE barcode LIKE 'GIK-%' AND action='admin_update'; DELETE FROM lab_equipment WHERE data_source='synthetic' AND status <> 'in_custody' AND barcode NOT IN (SELECT barcode FROM equipment_custody_log);`.
 The A.H.A. Auditorium capacity was corrected from the team estimate 300 to the official 535 (restore from the pre-015 dump if needed).
 Schema: drop the added columns, `lab_equipment_status_check`, `venues_open_hours_check`, `idx_lab_equipment_lab`, `idx_lab_equipment_category`.
+
+## 016 (dining QR lifecycle)
+**016** adds `mess_qr_issuances` (one active and one redeemed QR per student, date and meal, enforced by two partial unique indexes)
+and the columns `meal_date`, `issuance_id` (plus `qr_id`, `entry_id` where the withdrawn 010 had not already added them) to
+`mess_qr_redemptions`. No existing row is changed; `mess_ledger` (attendance) is untouched. Code before 016 ignores the new table and
+columns, but its four-part QR payload is rejected by the new code, so roll back code and schema together.
+Schema: `DROP INDEX IF EXISTS uq_qr_redemption_issuance; ALTER TABLE mess_qr_redemptions DROP COLUMN issuance_id, DROP COLUMN meal_date;
+DROP TABLE mess_qr_issuances;` (leave `qr_id`/`entry_id`: the dev DB had them before 016).

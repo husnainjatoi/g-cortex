@@ -52,11 +52,10 @@ def test_qr_generation_and_turnstile_validation(actors, at):
     with pytest.raises(RuleViolation) as e:                                 # replay of the very same code
         mess.verify_entry(actors["mess"], qr["payload"], "lunch")
     assert "already" in str(e.value)
-    at(2026, 11, 25, 10, 1)                                                 # a fresh code, but same meal today
-    qr2 = mess.generate_qr(actors["s1"], "lunch")
+    at(2026, 11, 25, 10, 1)                                                 # same meal today: no new code once scanned
     with pytest.raises(RuleViolation) as e:
-        mess.verify_entry(actors["mess"], qr2["payload"], "lunch")
-    assert "Anti-passback" in str(e.value)
+        mess.generate_qr(actors["s1"], "lunch")
+    assert e.value.code == "meal_already_redeemed"
 
 
 def test_qr_rejects_wrong_code_expired_and_wrong_meal(actors, at):
