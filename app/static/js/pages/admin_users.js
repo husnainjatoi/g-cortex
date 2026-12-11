@@ -3,7 +3,7 @@ import { h, clear, table, badge, modal, confirmDialog, toast, field, select, pag
 
 const SCOPES = ['super', 'academic', 'mess', 'requisition'];
 export async function render(root, ctx) {
-  root.append(pageHead('Users & Roles', 'Roles and administrative scopes are stored in the database and enforced by the backend.'));
+  root.append(pageHead('Users & Roles', 'Accounts, roles, administrative scopes and passwords.'));
   const out = h('div'); const q = h('input', { type: 'search', placeholder: 'Search by ID, name or email…' }); const role = select([['', 'All roles'], 'student', 'faculty', 'admin'], '');
   const picked = new Set();
   const resetBtn = h('button', { class: 'btn', disabled: true, onclick: () => (picked.size === 1 ? resetOne(rowsById[[...picked][0]]) : previewFlow('selected', [...picked])) }, 'Reset passwords');

@@ -15,7 +15,7 @@ async function billing(ctx) {
   const meal = select(['breakfast', 'lunch', 'dinner', 'daily'], rates.billing_mode === 'per_day' ? 'daily' : 'breakfast'); const rate = h('input', { type: 'number', min: 0, step: '0.01', placeholder: 'PKR' }); const eff = h('input', { type: 'date', value: addDays(0) });
   wrap.append(h('div', { class: 'grid g4' }, h('div', { class: 'card stat' }, h('div', { class: 'l' }, 'Invoiced'), h('div', { class: 'v' }, money(sum.invoiced_pkr))), h('div', { class: 'card stat' }, h('div', { class: 'l' }, 'Collected'), h('div', { class: 'v' }, money(sum.collected_pkr))),
     h('div', { class: 'card stat' }, h('div', { class: 'l' }, 'Outstanding'), h('div', { class: 'v' }, money(sum.outstanding_pkr))), h('div', { class: 'card stat' }, h('div', { class: 'l' }, 'Deposits held'), h('div', { class: 'v' }, money(sum.deposits_held_pkr)))));
-  wrap.append(h('div', { class: 'card' }, h('h2', null, 'Mess charges'), rates.configured ? null : h('div', { class: 'alert warn' }, 'Rates are not configured for the active billing mode, so estimates and invoices cannot be calculated. No prices are assumed by the system.'),
+  wrap.append(h('div', { class: 'card' }, h('h2', null, 'Mess charges'), rates.configured ? null : h('div', { class: 'alert warn' }, 'Rates for the current billing mode are not set yet, so invoices cannot be calculated.'),
     h('div', { class: 'row', style: 'margin-bottom:10px' }, h('div', { style: 'width:340px' }, field('Billing basis', mode)), h('button', { class: 'btn', onclick: async () => { try { await api.put('/api/admin/settings/mess_billing_mode', { value: mode.value }); toast('Billing basis updated.', 'ok'); ctx.refresh(); } catch (e) { toast(e.message, 'bad'); } } }, 'Save basis')),
     table([{ label: 'Meal', render: m => m }, { label: 'Rate in force today (PKR)', render: m => rates.effective_today[m] == null ? h('span', { class: 'muted' }, 'not set') : rates.effective_today[m] }], ['breakfast', 'lunch', 'dinner', 'daily']),
     h('div', { class: 'row', style: 'margin-top:12px;align-items:flex-end' }, h('div', { style: 'width:150px' }, field('Meal', meal)), h('div', { style: 'width:140px' }, field('Rate (PKR)', rate)), h('div', { style: 'width:170px' }, field('Effective from', eff)),
@@ -103,7 +103,7 @@ async function forecast() {
 
 async function gate() {
   const f = { user_id: h('input', { placeholder: 'Student ID' }), leave_start: h('input', { type: 'date', value: addDays(1) }), leave_end: h('input', { type: 'date', value: addDays(4) }), destination: h('input', { placeholder: 'Destination' }), external_ref: h('input', { placeholder: 'Gate controller reference (optional)' }) };
-  return h('div', { class: 'card' }, h('h2', null, 'Gate-pass synchronisation'), h('div', { class: 'alert info' }, 'Gate-passes arrive from the campus security gate controller via POST /api/mess/gate-pass-sync (X-Gate-Key). This form performs the same call manually. Gate-passes are informational records; they do not affect billing. No gate hardware is controlled from this portal.'),
+  return h('div', { class: 'card' }, h('h2', null, 'Gate-pass synchronisation'), h('div', { class: 'alert info' }, 'Gate-passes are received from the campus security gate system. Use this form to record one manually. They are for reference only and do not affect billing.'),
     h('div', { class: 'form-grid' }, field('Student ID', f.user_id), field('Destination', f.destination), field('Leave from', f.leave_start), field('Leave to', f.leave_end), field('External reference', f.external_ref)),
     h('button', { class: 'btn primary', onclick: async () => { try { await api.post('/api/mess/gate-pass-sync', { user_id: f.user_id.value.trim(), leave_start: f.leave_start.value, leave_end: f.leave_end.value, destination: f.destination.value || null, external_ref: f.external_ref.value || null, approved: true }); toast('Gate-pass synchronised.', 'ok'); } catch (e) { toast(e.message, 'bad'); } } }, 'Sync gate-pass'));
 }
@@ -115,7 +115,7 @@ async function expenditure(ctx) {
   const now = new Date(); const cur = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
   const month = h('input', { name: 'month', type: 'month', value: cur }); const amount = h('input', { name: 'amount_pkr', type: 'number', min: 0, step: '0.01', placeholder: 'Total for the month, PKR' }); const note = h('input', { name: 'description', maxlength: 200, placeholder: 'Optional note' });
   const box = h('div', { class: 'card' }, h('h2', null, 'Record monthly food expenditure'),
-    h('p', { class: 'muted' }, 'Enter the TOTAL food expenditure of one billing month. Students using the mess are counted by the system from verified entries; the estimate per student is calculated by the backend as total expenditure ÷ distinct verified students. The PKR 15,000 security deposit is separate and never used here.'),
+    h('p', { class: 'muted' }, 'Enter the total food expenditure for one month. Each participating student\'s estimate is that total divided by the number of students with verified meals in the month. The security deposit is not used here.'),
     h('div', { class: 'form-grid' }, field('Billing month', month), field('Total food expenditure (PKR)', amount), field('Note', note)),
     h('button', { class: 'btn primary', onclick: async () => {
       clearFieldErrors(box);

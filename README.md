@@ -24,11 +24,22 @@ asking the assistant to do the same thing for them.
 ## Technologies
 FastAPI · PostgreSQL 14+ (btree_gist, pgcrypto, pgvector extension available) · psycopg2 · Google ADK + Gemini · vanilla-JS SPA (no build step) · pytest.
 
+## Quick start
+```bash
+python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
+createdb gcortex_db                                   # PostgreSQL with pgvector; set DATABASE_URL in a root .env if not the default
+python -m app.migrate && python seed_db.py && python -m app.seed_portal && python -m app.cli complete-catalogue
+python -m app.cli set-password ADMIN01                # administrator password (hidden prompt)
+python -m app.cli provision-all --yes                 # one-time temporary passwords for students/faculty (printed once)
+uvicorn main:app --reload                             # http://localhost:8000/
+pytest -m "not llm and not network"                   # offline suite against the separate gcortex_test database
+```
+
 ## Setup
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt            # add: pytest qrcode  (see requirements.txt)
+pip install -r requirements.txt
 createdb gcortex_db                         # PostgreSQL with the `vector` extension installed
 ```
 
@@ -167,14 +178,15 @@ concurrency · append-only audit log (successes, denials and failures, with chan
 * **Email/SMS** notifications are not sent; notifications are in-app only.
 * The assistant depends on the Gemini API (rate-limited on free tier). Chat session history is held in server memory (lost on restart); staged actions and the audit trail are persisted.
 * Faculty accounts can use the advisor queue and forecast; the assistant's action tools are student-oriented (administrators perform administration through the portal).
-* The visual UI was checked with a headless Chrome walkthrough of every route for all three roles; it has not been through usability testing.
+* The visual UI was checked with headless-Chrome screenshots of every route for students, faculty and administrators on desktop (1366 px) and mobile (390 px); on narrow screens tables stack into labelled rows. It has not been through usability testing with real users.
+* The login rate limiter is held in process memory (reset on restart, not shared between workers).
 
-## Academic data: Undergraduate Prospectus 2025, degree plans and demo progress
+## Academic data: Undergraduate Prospectus 2025, degree plans and test data
 * **Documents are versioned** (`knowledge_sources.series/version_label/published_at/superseded_by`): the 2025 prospectus (published 2026-01-06) supersedes the 2021 one, which stays stored but is excluded from current answers.
 * `python -m app.knowledge refresh --no-courses --url <prospectus pdf>` stores the PDF text; `python -m app.knowledge import-curriculum` (or *Admin → Official GIKI Data → Degree programmes*) parses it with `app/knowledge/plan_parser.py` into `academic_programs`, `program_tracks` and `program_courses` (12 programmes, tracks for EE/Materials/ChemE, thrust-area lists, the official *Management for Engineers* minor). Three layers stay separate: the **catalogue** (`courses`, `catalog_only`), the **semester-wise curriculum** (`program_courses`) and real **term offerings** (`slot`, `capacity`, enrolments, never created by the import). The parser checks every semester against the credit total printed in the prospectus; rows it cannot read (e.g. a truncated code) are reported for review, not guessed. The import is idempotent, never overwrites hand-made courses (differences become review flags), keeps source URL/page/retrieval date, records superseded course sources, and flags ambiguous prerequisites such as `CE221/CS221`.
 * **Academic records**: grades follow the official GIKI scale (A 4.00 … D+ 1.33, D 1.00, F 0.00; W/I/E/P not in the GPA). Repeats are separate attempts; all stay on the transcript and only the latest counts in the CGPA. Every history row carries `source`: `registrar` (entered through the portal), `seed` (team reference rows) or `synthetic` (generated test data); the record page says *not an official transcript* whenever non-registrar rows exist.
 * **Venues and equipment** (`python -m app.cli seed-facilities`, also run by `app.seed_portal`): about 30 bookable venues with building, capacity, facilities, AV equipment, event types, opening hours, step-free access and rules. Official facts are used and cited (`data_source='official'`, e.g. A.H.A. Auditorium 535 seats and its Student Handbook rules); other details are estimates marked `synthetic`; lecture-hall names match the course timetable. The venue finder ranks by capacity fit, event type, requested facilities and accessibility, excludes venues that are too small, closed or already booked (suggesting the next free time), flags competing pending requests and spreads suggestions across buildings. Reservations must fall within a venue's opening hours. About 230 lab assets (FPGA boards, microcontrollers, Raspberry Pi, IC and LED packs, sensors, oscilloscopes, generators, meters, supplies, networking and RF gear) sit in the laboratories the 2025 prospectus lists; packs carry a quantity; search covers name, model, barcode, category, lab and description. Administrator edits are never overwritten by seeding.
-* **Complete course details**: `python -m app.cli complete-catalogue` gives every course a description, instructor, lecture room and lab. Official descriptions are taken from the prospectus when the printed heading names the same course; otherwise a default is written from the course's own data (`description_source='generated'`). Instructors are fictional (no official assignments exist; names found in official documents are never used), lecture rooms use plausible department room numbers and lab rooms use the laboratory names the 2025 prospectus lists per faculty; nobody and no room is double-booked (`staffing_source='synthetic'`). Values entered by the Academic Office are never replaced. Descriptions are read-only for students and faculty; only `academic`/`super` administrators can edit them (audited as `course.description_change`).
+* **Complete course details**: `python -m app.cli complete-catalogue` gives every course a description, instructor, lecture room and lab. Official descriptions are taken from the prospectus when the printed heading names the same course; otherwise a default is written from the course's own data (`description_source='generated'`): it names the subject's core topics (a topic table in `app/seed_catalogue.py` covers every generated lecture course), the owning department, credits, laboratory component, prerequisites and degree plans. Re-running the command refreshes generated texts only. Instructors are fictional (no official assignments exist; names found in official documents are never used), lecture rooms use plausible department room numbers and lab rooms use the laboratory names the 2025 prospectus lists per faculty; nobody and no room is double-booked (`staffing_source='synthetic'`). Values entered by the Academic Office are never replaced. Descriptions are read-only for students and faculty; only `academic`/`super` administrators can edit them (audited as `course.description_change`).
 * **Test data (never official)**: `python -m app.cli init-demo-progress 2024405 2024668 2024662` gives the named test accounts a synthetic history for earlier semesters (realistic letter grades, `source='synthetic'`) and marks the current semester in progress; `python -m app.cli synthetic-grades …` regrades older pass markers. `python -m app.cli synthetic-offerings BSCS --semesters 3 5 7` offers those semesters with generated, clash-free timetables spread over the week (`offering_source='synthetic'`; instructors and rooms from complete-catalogue) and `--clear` withdraws them. Offerings and instructors entered by the Academic Office are never overwritten and count as confirmed. Real transcript rows are never changed.
 * **Minors**: only minors with `status='official'` are offered by the planner/assistant; the three team-authored minors are `unverified` and labelled as such.
 * Embeddings are back-filled with `python -m app.knowledge embed` when the Gemini quota allows; until then retrieval falls back to full-text search.

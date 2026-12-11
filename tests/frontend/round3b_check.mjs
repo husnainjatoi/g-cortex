@@ -126,8 +126,9 @@ if (scenario === 'student_planner') {
   check('own_programme_selected', (await p.evaluate(() => document.querySelector('#degree-programme').selectedOptions[0].textContent)) === X.own_programme);
   const t = await text('.content');
   check('shows_semesters_and_status', /Semester 1/.test(t) && /completed/.test(t) && /in progress/.test(t) && !TECH.test(t), t.slice(0, 900));
-  check('demo_assumption_disclosed', /sample records, not an official transcript/.test(t));
-  check('source_cited', /Undergraduate Prospectus 2025/.test(t) && /page \d+/.test(t));
+  check('demo_assumption_disclosed', /not entered by the registrar; this is not an official transcript/.test(t));
+  const planLink = await p.evaluate(() => { const a = [...document.querySelectorAll('.content a')].find(x => x.textContent === 'Degree plan in the prospectus'); return a ? a.href : ''; });
+  check('source_cited', /giki\.edu\.pk/.test(planLink) && /#page=\d+/.test(planLink) && !/retrieved/i.test(t), planLink);   // linked to the exact page, no retrieval text
   await p.select('#degree-programme', X.other_code); await sleep(1400);
   const t2 = await text('.content');
   check('what_if_other_programme', /What-if: this is/.test(t2) && /Semester 1/.test(t2), t2.slice(0, 200));
@@ -137,7 +138,7 @@ if (scenario === 'student_planner') {
   check('unverified_not_presented_as_official', /unverified/.test(await text('.content')) && !/Software Systems/.test(await text('.content select')));
   await clickText('.content button', 'Simulate'); await sleep(1500);
   const sim = await text('.content');
-  check('official_minor_result', /Management for Engineers/.test(sim) && /does not state/.test(sim) && /Undergraduate Prospectus 2025/.test(sim), sim.slice(-400));
+  check('official_minor_result', /Management for Engineers/.test(sim) && /does not state/.test(sim) && (await p.evaluate(() => [...document.querySelectorAll('.content a')].some(a => a.textContent === 'Minor in the prospectus' && /giki\.edu\.pk/.test(a.href)))), sim.slice(-400));
 }
 
 if (scenario === 'society_reservation') {

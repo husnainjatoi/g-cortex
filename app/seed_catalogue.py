@@ -211,6 +211,163 @@ def _level(code: str) -> int:
     return int(m.group(0)) if m else 1
 
 
+# Core topics by subject (first match wins), so a generated description says what the course actually covers.
+_TOPICS: list[tuple[str, str]] = [
+    (r"asic|digital integrated circuit", "CMOS logic, standard-cell design flow, synthesis, timing analysis and layout"),
+    (r"advanced engineering surveying|geo ?informatics", "GPS/GNSS positioning, total-station surveys, photogrammetry, remote sensing and GIS"),
+    (r"engineering surveying", "levelling, traversing, distance and angle measurement, contouring and setting out"),
+    (r"advanced fluid|fluid dynamics and turbomachinery", "viscous and boundary-layer flow, compressible flow and the performance of pumps, fans and turbines"),
+    (r"fluid mechanics", "fluid statics, conservation of mass and momentum, Bernoulli's equation, pipe flow and dimensional analysis"),
+    (r"advanced linear algebra", "vector spaces, linear transformations, eigenvalue problems, inner products and matrix decompositions"),
+    (r"linear algebra", "systems of linear equations, matrices, determinants, vector spaces and eigenvalues"),
+    (r"alloy production|casting", "melting practice, solidification, gating and riser design and casting defects"),
+    (r"antenna", "radiation fundamentals, dipoles, arrays, aperture antennas and antenna measurements"),
+    (r"wave propagation", "electromagnetic waves, transmission lines, propagation modes and antennas"),
+    (r"applied physics", "mechanics, oscillations and waves, electricity and magnetism, and optics for engineers"),
+    (r"building information|architectural", "architectural drawing, building information modelling (BIM) and coordinated design documentation"),
+    (r"artificial intelligence", "search, knowledge representation, reasoning under uncertainty, planning and machine learning"),
+    (r"indeterminate structural", "force and displacement methods, slope-deflection, moment distribution and matrix analysis of structures"),
+    (r"structural analysis", "equilibrium, determinate trusses, beams and frames, influence lines and deflections"),
+    (r"big data", "distributed storage and processing, MapReduce and Spark, NoSQL data stores and large-scale analytics"),
+    (r"cellular|mobile communication", "cellular concepts, frequency reuse, fading channels, multiple access and 4G/5G networks"),
+    (r"satellite communication", "orbits, link budgets, modulation and multiple access for satellite systems"),
+    (r"wireless communication", "radio propagation, fading, diversity, OFDM and multiple-antenna systems"),
+    (r"radar", "radar equation, pulse and Doppler radar, detection, clutter and tracking"),
+    (r"microwave", "transmission lines, waveguides, S-parameters, impedance matching and microwave components"),
+    (r"plant design", "process flowsheets, equipment sizing, cost estimation, safety and plant economics"),
+    (r"thermodynamics", "energy balances, properties of pure substances and mixtures, entropy and phase and reaction equilibria"),
+    (r"chemical engineering principles", "units, material and energy balances on process units and introductory stoichiometry"),
+    (r"chemical process industries", "major chemical, petrochemical and fertiliser processes, raw materials and unit operations"),
+    (r"chemistry, environment|climate", "atmospheric and water chemistry, pollutants, greenhouse gases and climate change"),
+    (r"civics", "citizenship, the constitution, civic rights and responsibilities and community service"),
+    (r"complex variables", "analytic functions, contour integration, residues and Laplace and Fourier transforms"),
+    (r"computer architecture", "instruction-set design, pipelining, memory hierarchy, caches and parallel processors"),
+    (r"computer communication", "layered network architecture, TCP/IP, routing, transport protocols and local-area networks"),
+    (r"construction management", "project planning and scheduling, estimating, contracts, quality and site management"),
+    (r"construction materials|concrete technology", "cement, aggregates, concrete mix design, testing and durability"),
+    (r"construction minerals", "industrial minerals, aggregates and their testing for construction use"),
+    (r"construction engineering", "construction methods, equipment, temporary works and site operations"),
+    (r"corporate law", "company formation, governance, directors' duties, contracts and corporate compliance"),
+    (r"critical thinking|expository", "argument analysis, academic reading and structured expository writing"),
+    (r"english composition", "grammar, paragraph and essay development, comprehension and academic writing"),
+    (r"data & network security|network security", "cryptography, authentication, firewalls, intrusion detection and secure protocols"),
+    (r"data engineering", "data pipelines, ETL, data warehousing, data quality and workflow orchestration"),
+    (r"data mining", "data preprocessing, association rules, classification, clustering and evaluation"),
+    (r"data structures", "arrays, linked lists, stacks, queues, trees, graphs, hashing and algorithm analysis"),
+    (r"deep neural|deep learning", "feed-forward, convolutional and recurrent networks, optimisation and regularisation"),
+    (r"deformation|fracture", "dislocations, strengthening mechanisms, creep, fatigue and fracture mechanics"),
+    (r"machine elements", "design of shafts, bearings, gears, springs and fasteners against static and fatigue loads"),
+    (r"steel structures", "design of tension and compression members, beams, connections and steel frames"),
+    (r"reinforced concrete", "limit-state design of reinforced concrete beams, slabs, columns and footings"),
+    (r"development operations|devops", "version control, continuous integration and delivery, containers and infrastructure as code"),
+    (r"digital forensics", "evidence acquisition, file-system and memory analysis, chain of custody and reporting"),
+    (r"image processing", "image enhancement, filtering, transforms, segmentation and feature extraction"),
+    (r"digital logic", "Boolean algebra, combinational and sequential circuits, flip-flops, counters and state machines"),
+    (r"digital signal processing", "sampling, the z-transform, DFT and FFT, and FIR and IIR filter design"),
+    (r"digital systems design", "HDL-based design, finite-state machines, datapaths and FPGA implementation"),
+    (r"drives and control", "DC and AC motor drives, power-electronic converters and speed and torque control"),
+    (r"machine design and maintenance", "design, testing, fault diagnosis and maintenance of electrical machines"),
+    (r"special types of electrical machines", "stepper, reluctance, brushless DC and permanent-magnet machines"),
+    (r"electric(al)? machines", "magnetic circuits, transformers, DC machines and induction and synchronous machines"),
+    (r"estimation|installation", "wiring systems, load estimation, protection, earthing and installation planning"),
+    (r"instrumentation & measurement|instrumentation and measurement", "measurement errors, bridges, transducers, signal conditioning and data acquisition"),
+    (r"insulation materials", "dielectric properties, breakdown mechanisms and insulating materials for power equipment"),
+    (r"network analysis|linear circuit", "circuit laws, network theorems, transient and AC steady-state analysis"),
+    (r"electronic circuit design", "amplifier design, feedback, oscillators, filters and power stages"),
+    (r"electronic devices", "diodes, BJTs, MOSFETs, biasing and small-signal amplifiers"),
+    (r"embedded systems", "microcontroller architecture, peripherals, interrupts, real-time constraints and embedded C"),
+    (r"microprocessor", "processor architecture, assembly programming, memory and I/O interfacing and interrupts"),
+    (r"energy engineering|renewable", "energy resources, solar, wind and hydro conversion, storage and grid integration"),
+    (r"engineering economy", "time value of money, cash-flow analysis, depreciation and comparison of alternatives"),
+    (r"hydrology", "the hydrologic cycle, precipitation, runoff, hydrographs and flood estimation"),
+    (r"entrepreneurship|freelancing", "opportunity identification, business models, marketing, freelancing platforms and client management"),
+    (r"environmental engineering", "water and wastewater treatment, air pollution, solid waste and environmental regulation"),
+    (r"ethical hacking", "reconnaissance, vulnerability assessment, exploitation and AI-assisted security testing"),
+    (r"field operations|production", "well completion, artificial lift, production operations and surface facilities"),
+    (r"financial accounting", "the accounting cycle, financial statements, journals and ledgers and basic analysis"),
+    (r"heat transfer", "conduction, convection, radiation and heat-exchanger analysis"),
+    (r"heat treatment", "phase transformations, annealing, quenching, tempering and surface hardening"),
+    (r"high voltage", "generation and measurement of high voltages, breakdown in gases, liquids and solids, and insulation testing"),
+    (r"highway|transportation engineering", "traffic flow, geometric design of roads, pavement design and transport planning"),
+    (r"geochemistry|crystalline", "crystal structures, mineral chemistry and geochemical processes"),
+    (r"geology", "minerals and rocks, geological structures, weathering and engineering geology"),
+    (r"geotechnical|foundation engineering", "bearing capacity, settlement, shallow and deep foundations and slope stability"),
+    (r"soil mechanics", "soil classification, compaction, permeability, consolidation and shear strength"),
+    (r"inorganic and organic", "atomic structure, bonding, inorganic compounds and organic functional groups and reactions"),
+    (r"physical and analytical", "chemical kinetics, equilibria, electrochemistry and analytical techniques"),
+    (r"digital twin|process control", "sensors, control loops, PID tuning, process instrumentation and digital twins"),
+    (r"robotics", "robot kinematics, dynamics, trajectory planning, sensors and control"),
+    (r"software engineering|software construction", "requirements, design, construction, testing and maintenance of software"),
+    (r"software quality", "quality models, testing strategies, reviews, metrics and quality assurance"),
+    (r"secure software", "threat modelling, secure design principles, common vulnerabilities and secure coding"),
+    (r"wavelets", "time-frequency analysis, continuous and discrete wavelet transforms and multiresolution analysis"),
+    (r"joining", "welding processes, brazing, soldering and adhesive bonding"),
+    (r"control systems|system dynamics", "modelling of dynamic systems, transfer functions, stability, root locus and frequency response"),
+    (r"machine learning", "supervised and unsupervised learning, model evaluation and engineering applications"),
+    (r"management elective", "management principles chosen from the School of Management Sciences' elective list"),
+    (r"manufacturing", "casting, forming, machining and joining processes and their selection"),
+    (r"mass transfer|separation processes", "diffusion, mass-transfer coefficients, distillation, absorption and extraction"),
+    (r"vibration", "free and forced vibration, damping, multi-degree-of-freedom systems and vibration control"),
+    (r"mechanics of solids|stress analysis", "stress and strain, axial, torsional and bending loads, deflection and failure theories"),
+    (r"mineral evaluation|petrography", "optical mineralogy, thin-section petrography and mineral resource evaluation"),
+    (r"minerals for energy", "minerals used in batteries, fuel cells and energy-conversion technologies"),
+    (r"nano", "nanoscale phenomena, synthesis and characterisation of nanomaterials and nanodevices"),
+    (r"natural gas", "gas processing, dehydration and sweetening, pipeline design and gas transmission"),
+    (r"numerical", "root finding, interpolation, numerical differentiation and integration and solution of differential equations"),
+    (r"occupational health|process safety", "hazard identification, risk assessment, safety management and accident prevention"),
+    (r"operating systems", "processes and threads, scheduling, synchronisation, memory management and file systems"),
+    (r"particle technology", "particle characterisation, size reduction, fluidisation and solid-fluid separation"),
+    (r"petroleum refining|enhanced oil recovery", "crude oil properties, refining and conversion processes and recovery methods"),
+    (r"polymers|composites", "polymer structure and properties, processing and fibre-reinforced composites"),
+    (r"power distribution", "distribution networks, load characteristics, voltage regulation and utilisation of electrical energy"),
+    (r"power economics", "tariffs, load forecasting, generation economics and energy markets"),
+    (r"power electronics", "power semiconductor devices, rectifiers, DC-DC converters and inverters"),
+    (r"power generation|power plant", "thermal, hydro, nuclear and renewable generation and power transmission"),
+    (r"power system analysis|power system design", "per-unit systems, load flow, fault analysis and power-system stability"),
+    (r"operation and control", "economic dispatch, unit commitment, load-frequency control and state estimation"),
+    (r"smart grid", "advanced metering, demand response, distributed generation and grid communication"),
+    (r"probability", "probability, random variables, distributions, estimation and hypothesis testing"),
+    (r"modelling & simulation|modeling & simulation|simulation", "process modelling, steady-state and dynamic simulation and simulation software"),
+    (r"product design", "the product development process, design thinking, prototyping and commercialisation"),
+    (r"professional issues", "professional ethics, intellectual property, privacy, cyber law and the social impact of computing"),
+    (r"programming fundamentals|python", "variables, control structures, functions, arrays and problem solving in a programming language"),
+    (r"reaction kinetics|reactor", "rate laws, ideal reactor design, multiple reactions and non-isothermal reactors"),
+    (r"signals and systems", "continuous and discrete signals, LTI systems, convolution and Fourier and Laplace analysis"),
+    (r"sociology|human behavior", "society, culture, groups and the social and psychological basis of human behaviour"),
+    (r"statics", "force systems, equilibrium of particles and rigid bodies, trusses, friction and centroids"),
+    (r"transport phenomena", "momentum, heat and mass transport and their analogies"),
+    (r"unix|system administration", "Unix/Linux administration, shell scripting, users and permissions, services and networking"),
+    (r"ui/ux", "user research, interaction design, prototyping and usability evaluation"),
+    (r"quran", "selected passages of the Quran, their meaning and their guidance for life"),
+    (r"web", "HTML, CSS, JavaScript, server-side development, databases and mobile front ends"),
+    (r"workshop", "safe use of hand and machine tools, fitting, welding and basic manufacturing practice"),
+    (r"^computing$|introduction to computing|information and communication tech", "computer hardware and software, the internet, office productivity tools and basic problem solving"),
+    (r"calculus", "limits, differentiation, integration and their applications"),
+    (r"differential equations", "first- and second-order ODEs, systems of equations, Laplace transforms and series solutions"),
+    (r"discrete", "logic, sets, relations, functions, combinatorics, graphs and proof techniques"),
+    (r"database", "the relational model, SQL, normalisation, transactions and database design"),
+    (r"object.oriented", "classes and objects, inheritance, polymorphism, encapsulation and design with objects"),
+    (r"theory of automata|automata|computation", "finite automata, regular expressions, context-free grammars and Turing machines"),
+    (r"compiler", "lexical analysis, parsing, semantic analysis, intermediate code and code generation"),
+    (r"computer graphics", "rasterisation, transformations, viewing, shading and rendering pipelines"),
+    (r"human computer interaction|hci", "user-centred design, interaction techniques, prototyping and usability evaluation"),
+    (r"pakistan studies|ideology", "the history of the Pakistan movement, the constitution and contemporary Pakistan"),
+    (r"islamic studies|islamiat", "the Quran and Sunnah, Islamic beliefs and ethics and Islamic civilisation"),
+    (r"ethics", "ethical theories, professional codes of conduct and case studies in responsible practice"),
+    (r"communication skills|technical writing|report writing", "technical writing, reports, presentations and professional communication"),
+    (r"mechanics|physics", "mechanics, waves, electricity and magnetism and their engineering applications"),
+    (r"x-ray|electron microscopy", "X-ray diffraction, scanning and transmission electron microscopy and phase analysis"),
+]
+
+
+def course_topics(title: str) -> str | None:
+    t = title.lower()
+    for rx, topics in _TOPICS:
+        if re.search(rf"\b(?:{rx})", t):
+            return topics
+    return None
+
+
 def default_description(course: dict, prereqs: list[str], programmes: list[str], lecture: dict | None = None) -> str:
     """A sensible default when no official description exists, written from the course's own catalogue data."""
     code, title = course["course_code"], (course.get("title") or course["course_code"]).strip(" /")
@@ -232,9 +389,17 @@ def default_description(course: dict, prereqs: list[str], programmes: list[str],
     lead = re.match(r"(?i)^(introduction to|fundamentals of|principles of|basics of|foundations of|elements of)\s+(.+)$", subject)
     if lead:                                   # "Introduction to Computing" -> "introduces students to computing"
         focus, subject = ("introduces students to" if lead.group(1).lower() == "introduction to" else f"covers the {lead.group(1).split()[0].lower()} of"), lead.group(2)
-    lab = " A weekly laboratory component accompanies the lectures." if (course.get("lab_hours") or course.get("has_lab")) else ""
-    out = (f"{title} is a {course.get('credits') or ''}-credit-hour {area} course offered by the {dept}. It {focus} {_subject_case(subject)}, "
-           f"combining lectures, problem-solving and assessed coursework.{lab}").replace(" -credit-hour", "")
+    has_lab = bool(course.get("lab_hours") or course.get("has_lab"))
+    topics = course_topics(subject)
+    if topics:                                 # lead with what the course covers
+        verb = {1: "introduces", 2: "covers", 3: "covers"}.get(_level(code), "examines")
+        credits = course.get("credits")
+        out = (f"{title} {verb} {topics}. It is offered by the {dept} as a {str(credits) + '-credit-hour ' if credits else ''}{area} course"
+               f"{' with a weekly laboratory component' if has_lab else ''}.")
+    else:
+        lab = " A weekly laboratory component accompanies the lectures." if has_lab else ""
+        out = (f"{title} is a {course.get('credits') or ''}-credit-hour {area} course offered by the {dept}. It {focus} {_subject_case(subject)}, "
+               f"combining lectures, problem-solving and assessed coursework.{lab}").replace(" -credit-hour", "")
     if prereqs:
         out += f" It builds on {', '.join(prereqs)}."
     if programmes:

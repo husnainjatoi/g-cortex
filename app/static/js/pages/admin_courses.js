@@ -2,7 +2,7 @@ import { api, qs } from '../api.js';
 import { h, clear, table, badge, tabs, modal, confirmDialog, toast, field, select, pageHead, fmtDate } from '../ui.js';
 
 export async function render(root, ctx) {
-  root.append(pageHead('Course Administration', 'Changes are saved to the database and appear instantly in the student portal and the assistant.'));
+  root.append(pageHead('Course Administration', 'Changes appear immediately in the student portal and the assistant.'));
   const holder = h('div'); root.append(holder);
   tabs(holder, [{ key: 'c', label: 'Courses', render: () => courses(ctx) }, { key: 'g', label: 'Student records', render: records }]);
 }

@@ -32,7 +32,7 @@ const d = await p.evaluate(() => document.querySelector('.modal').innerText);
 check('details_sections', /This term · Fall 2026/.test(d) && /Prerequisites/.test(d) && /In degree plans/.test(d) && /Your record/.test(d), d);
 check('details_schedule_and_room', /Lecture\s+(Mon|Tue|Wed|Thu|Fri)[^\n]*\d\d:\d\d–\d\d:\d\d · FCSE LH-\d/.test(d), d);
 check('details_complete', /Instructor\s+(Dr\.|Mr\.|Ms\.) [A-Z][a-z]+ [A-Z]/.test(d) && /Lab\s+ZZ201L · (Mon|Tue|Wed|Thu|Fri)/.test(d) && !/provisional|To be announced/.test(d), d);
-check('details_description', /Data Structures is a 3-credit-hour/.test(d), d);
+check('details_description', /Data Structures covers arrays, linked lists/.test(d) && /3-credit-hour/.test(d), d);
 check('details_repeat_shown', /not counted \(repeated\)/.test(d), d);
 check('details_programme', /BS Zeta Engineering — semester 3/.test(d), d);
 check('details_clean', !TECH.test(d) && !/retrieved/i.test(d), d);

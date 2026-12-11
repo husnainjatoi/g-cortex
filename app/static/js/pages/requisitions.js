@@ -9,7 +9,7 @@ const saveDraft = (patch) => sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ 
 const hashParams = () => new URLSearchParams((location.hash.split('?')[1]) || '');
 
 export async function render(root, ctx) {
-  root.append(pageHead('Requisitions', 'Venue reservations for individuals and societies, with digital approval, and venue search.'));
+  root.append(pageHead('Requisitions', 'Reserve a venue for yourself or a society, follow approvals and find a suitable venue.'));
   const holder = h('div'); root.append(holder);
   const want = hashParams().get('tab');
   tabs(holder, [{ key: 'mine', label: 'My requisitions', render: () => mine(ctx) }, { key: 'new', label: 'New requisition', render: () => create(ctx) }, { key: 'venues', label: 'Find a venue', render: () => venues(ctx) }],

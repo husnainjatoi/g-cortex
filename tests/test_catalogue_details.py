@@ -64,8 +64,11 @@ def test_generated_descriptions_use_the_courses_own_data(actors, catalogue):
     lab, project, ml = zz("ZZ301L")["description"], zz("ZZ399")["description"], zz("ZZ302")["description"]
     assert "laboratory component of ZZ301 Systems Programming" in lab and FCSE in lab
     assert "supervised" in project and "project" in project
-    assert ml.startswith("Machine Learning Foundations is a 3-credit-hour computing course offered by the " + FCSE)
-    assert "builds an in-depth understanding" in ml                     # level 3 course
+    assert ml.startswith("Machine Learning Foundations covers supervised and unsupervised learning")   # subject topics lead
+    assert f"offered by the {FCSE} as a 3-credit-hour computing course" in ml
+    sp = seed_catalogue.default_description({"course_code": "CS377", "title": "Quantum Origami", "credits": 3}, [], [])   # no topic entry
+    assert sp.startswith("Quantum Origami is a 3-credit-hour") and "builds an in-depth understanding of quantum origami" in sp   # level 3
+    assert seed_catalogue.course_topics("Machine Learning Foundations") != seed_catalogue.course_topics("Geotechnical and Foundation Engineering")
 
 
 def test_instructors_and_rooms_are_consistent_and_never_double_booked(actors, catalogue):

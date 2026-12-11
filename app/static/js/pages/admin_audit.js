@@ -2,7 +2,7 @@ import { api, qs } from '../api.js';
 import { h, clear, table, badge, tabs, toast, pageHead, fmtDateTime, select } from '../ui.js';
 
 export async function render(root, ctx) {
-  root.append(pageHead('Audit & Events', 'The audit log is append-only and cannot be edited from the application.'));
+  root.append(pageHead('Audit & Events', 'A permanent record of actions. Entries cannot be edited.'));
   const holder = h('div'); root.append(holder);
   tabs(holder, [{ key: 'a', label: 'Audit trail', render: audit }, { key: 'e', label: 'Event pipeline', render: () => events(ctx) }]);
 }

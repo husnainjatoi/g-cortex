@@ -37,7 +37,9 @@ const routes = {
 };
 const home = () => ({ student: '#/dashboard', faculty: '#/approvals', admin: '#/admin' }[S.user.role]);
 
+const BELL = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>';
 let content, chatDrawer, bell;
+const setBell = (n) => { if (!bell) return; bell.innerHTML = BELL + (n ? `<span class="bell-n">${Number(n)}</span>` : ''); bell.setAttribute('aria-label', n ? `Notifications, ${Number(n)} unread` : 'Notifications'); };
 export const refresh = () => route();
 
 async function route() {
@@ -62,7 +64,7 @@ async function route() {
 }
 
 async function updateBell() {
-  try { const r = await api.get('/api/auth/me'); S.user = { ...S.user, ...r }; if (bell) bell.textContent = r.unread_notifications ? `🔔 ${r.unread_notifications}` : '🔔'; } catch (_) { /* session expired handled on next call */ }
+  try { const r = await api.get('/api/auth/me'); S.user = { ...S.user, ...r }; setBell(r.unread_notifications); } catch (_) { /* session expired handled on next call */ }
 }
 
 function markActive(path) {
@@ -82,7 +84,7 @@ function navItem(item) {
 function layout() {
   clear(root);
   const links = h('nav', { class: 'navlinks', 'aria-label': 'Main' }, navFor(S.user).map(navItem));
-  bell = h('a', { href: '#/notifications', class: 'iconbtn', title: 'Notifications', 'aria-label': 'Notifications' }, '🔔');
+  bell = h('a', { href: '#/notifications', class: 'iconbtn', title: 'Notifications', 'aria-label': 'Notifications' }); setBell(S.user.unread_notifications);
   const initials = S.user.full_name.split(' ').map(w => w[0]).slice(0, 2).join('').toUpperCase();
   const profile = h('div', { class: 'dd profile' },
     h('button', { class: 'avatar', 'aria-haspopup': 'true', 'aria-label': 'Account menu', onclick: (e) => { e.stopPropagation(); const open = profile.classList.contains('open'); document.querySelectorAll('.dd.open').forEach(d => d.classList.remove('open')); profile.classList.toggle('open', !open); } }, initials),

@@ -21,7 +21,7 @@ export async function render(root, { user }) {
   root.append(h('div', { class: 'grid g2' },
     h('div', { class: 'card', id: 'degree-card' }, h('h2', null, 'Degree progress'), deg && deg.program
       ? [h('p', null, h('b', null, deg.program.name), ` · semester ${deg.current_semester}`), h('div', { class: 'bar' }, h('i', { style: `width:${Math.round(100 * deg.credits.completed / Math.max(1, deg.credits.total))}%` })),
-         h('p', { class: 'small muted' }, `${deg.credits.completed} of ${deg.credits.total} credit hours completed · ${deg.credits.in_progress} in progress${deg.demo_assumption ? ' (demo assumption)' : ''}`), h('p', null, h('a', { href: '#/courses' }, 'Open degree plan →'))]
+         h('p', { class: 'small muted' }, `${deg.credits.completed} of ${deg.credits.total} credit hours completed · ${deg.credits.in_progress} in progress${deg.demo_assumption ? ' · unofficial record' : ''}`), h('p', null, h('a', { href: '#/courses' }, 'Open degree plan →'))]
       : h('p', { class: 'muted' }, 'Your degree programme is not set up yet.')),
     h('div', { class: 'card' }, h('h2', null, 'Equipment in your custody'),
       table([{ label: 'Item', key: 'name' }, { label: 'Barcode', key: 'barcode' }, { label: 'Due', render: r => h('span', null, fmtDate(r.due_date), ' ', r.overdue ? badge('overdue') : null) }], d.equipment, { empty: 'You are not holding any equipment.' }))));
@@ -34,9 +34,8 @@ function messBillCard(b) {
   const status = fin ? b.invoice.status : null;
   const sub = fin
     ? h('div', { class: 's' }, badge(status, { unpaid: 'warn', partial: 'info', paid: 'ok' }[status]), ` · balance ${money(b.invoice.balance_pkr)}${b.invoice.due_date ? ' · due ' + fmtDate(b.invoice.due_date) : ''}`)
-    : h('div', { class: 's' }, badge('estimate – not an invoice', 'info'), b.amount_pkr == null ? ' Not available yet — food expenditure not entered.' : ` · ${b.days_consumed} day(s) eaten in ${b.month}`);
+    : h('div', { class: 's' }, badge('estimate', 'info'), b.amount_pkr == null ? ' not available yet' : b.status === 'not_participating' ? ' · no verified meals' : ` · ${b.meals_total ?? b.days_consumed} verified meal(s)`);
   return h('div', { class: 'card stat', id: 'mess-bill-card' }, h('div', { class: 'l' }, fin ? `Mess invoice · ${b.month}` : `Estimated mess bill · ${b.month}`),
-    h('div', { class: 'v' }, b.amount_pkr == null ? '—' : money(b.amount_pkr)), sub,
-    !fin && b.disclaimer ? h('div', { class: 'small muted', style: 'margin-top:4px' }, b.disclaimer) : null,
+    h('div', { class: 'v' }, b.amount_pkr == null ? '—' : b.status === 'not_participating' ? 'No charge' : money(b.amount_pkr)), sub,
     h('div', { class: 's', style: 'margin-top:6px' }, h('a', { href: '#/mess' }, 'View more →')));
 }

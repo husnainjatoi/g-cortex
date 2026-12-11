@@ -84,7 +84,7 @@ async function catalog(ctx) {
       c.student_status === 'blocked_prerequisites' ? h('div', { class: 'alert warn' }, `You still need: ${c.missing_prerequisites.join(', ')}`) : null,
       c.programmes.length ? [h('h3', null, 'In degree plans'), h('ul', { class: 'plain' }, c.programmes.map(p => h('li', null, `${p.name}${p.track ? ` (${p.track})` : ''} — semester ${p.semester}`)))] : null,
       c.my_record.length ? [h('h3', null, 'Your record'), h('ul', { class: 'plain' }, c.my_record.map(r => h('li', null, badge(r.grade, gradeTone(r.grade)), ` ${r.term || ''}`, r.counted ? '' : h('span', { class: 'small muted' }, ' · not counted (repeated)'))))] : null,
-      src ? h('p', { class: 'small muted', style: 'margin-top:14px' }, h('a', { href: src.source_page ? `${src.source_url}#page=${src.source_page}` : src.source_url, target: '_blank', rel: 'noopener' }, src.source_title || 'Official GIKI catalogue'), src.source_page ? `, p. ${src.source_page}` : '') : null) });
+      src ? h('p', { class: 'small muted', style: 'margin-top:14px' }, h('a', { href: src.source_page ? `${src.source_url}#page=${src.source_page}` : src.source_url, target: '_blank', rel: 'noopener' }, 'Course in the official catalogue')) : null) });
   }
   q.addEventListener('input', () => { clearTimeout(q._t); q._t = setTimeout(load, 250); }); cat.addEventListener('change', load); scope.addEventListener('change', load);
   wrap.append(h('div', { class: 'row', style: 'margin-bottom:12px' }, h('div', { style: 'flex:1;min-width:220px' }, q), h('div', null, cat), h('div', null, scope)), out);
@@ -144,14 +144,14 @@ async function degree() {
       put(body,
         d.program.plan_status !== 'parsed' ? h('div', { class: 'alert warn' }, 'Part of this programme\'s plan could not be read unambiguously from the prospectus and is under administrator review.') : null,
         d.is_students_own_programme ? null : h('div', { class: 'alert info' }, `What-if: this is ${d.program.name}, not your programme. Courses you have already passed count wherever the same course code appears. Nothing is changed.`),
-        d.demo_assumption && d.is_students_own_programme ? h('p', { class: 'small muted' }, 'Earlier semesters on this account are sample records, not an official transcript.') : null,
+        d.demo_assumption && d.is_students_own_programme ? h('p', { class: 'small muted' }, 'Some earlier results on this account were not entered by the registrar; this is not an official transcript.') : null,
         h('div', { class: 'grid g4' }, statCard2('Completed', c.completed), statCard2('In progress', c.in_progress), statCard2('Remaining', c.remaining), statCard2('Programme total', c.total)),
         d.timetable_conflicts.length ? h('div', { class: 'alert warn' }, 'Timetable clashes with your registered courses: ', d.timetable_conflicts.map(x => `${x.course} vs ${x.conflicts_with}`).join(', ')) : null,
         d.semesters.map(sem => h('div', { class: 'card' }, h('h3', null, `Semester ${sem.semester}`, h('span', { class: 'small muted' }, `  ${sem.credits_completed} credit hours completed`)),
           table([{ label: 'Code', render: x => x.course_code ? h('b', null, x.course_code) : '—' }, { label: 'Course', key: 'title' }, { label: 'Cr', key: 'credit_hours' },
             { label: 'Prerequisites', render: x => x.prerequisites || '—' }, { label: 'Status', render: x => h('span', null, badge(...STATUS[x.status]), x.missing_prerequisites.length ? h('div', { class: 'small muted' }, `needs ${x.missing_prerequisites.join(', ')}`) : null) },
             { label: 'Offered now', render: x => x.course_code ? (x.offered_this_term ? 'yes' : 'not scheduled') : '—' }], sem.courses))),
-        h('p', { class: 'small muted' }, 'Source: ', h('a', { href: d.program.source_url, target: '_blank', rel: 'noopener' }, 'GIKI Undergraduate Prospectus 2025'), d.program.source_page ? ` · page ${d.program.source_page}` : '', ' · ', d.notes.join(' ')));
+        h('p', { class: 'small muted' }, d.notes.join(' '), ' ', h('a', { href: d.program.source_page ? `${d.program.source_url}#page=${d.program.source_page}` : d.program.source_url, target: '_blank', rel: 'noopener' }, 'Degree plan in the prospectus')));
     } catch (e) { put(body, errorBox(e)); }
   };
   prog.addEventListener('change', () => draw(prog.value)); trackSel.addEventListener('change', () => draw(prog.value, trackSel.value));
@@ -189,7 +189,7 @@ async function planner() {
           m.requirement_note ? h('div', { class: 'alert info' }, m.requirement_note) : null,
           m.course_pool ? h('p', null, h('b', null, 'Courses the prospectus lists for this minor: '), m.course_pool.join(', '), h('br'), 'You have completed: ', m.pool_completed.join(', ') || '—', h('br'), 'In progress / assumed: ', m.pool_in_progress.join(', ') || '—') : null,
           m.required_courses.length ? h('p', null, 'Completed: ', m.completed.join(', ') || '—', h('br'), 'In progress / assumed: ', m.in_progress_or_planned.join(', ') || '—', h('br'), 'Still needed: ', m.remaining.join(', ') || 'none', ` (${m.credits_remaining} credit hours)`) : null,
-          m.source_url ? h('p', { class: 'small muted' }, 'Source: ', h('a', { href: m.source_url, target: '_blank', rel: 'noopener' }, 'Undergraduate Prospectus 2025'), m.offered_by ? ` · ${m.offered_by}` : '') : null,
+          m.source_url ? h('p', { class: 'small muted' }, m.offered_by ? `${m.offered_by} · ` : '', h('a', { href: m.source_url, target: '_blank', rel: 'noopener' }, 'Minor in the prospectus')) : null,
           Object.keys(m.prerequisite_blockers).length ? h('div', { class: 'alert warn' }, 'Blocked by prerequisites: ', Object.entries(m.prerequisite_blockers).map(([c, p]) => `${c} needs ${p.join(', ')}`).join(' · ')) : null,
           m.eligible_next.length ? h('p', null, h('b', null, 'You can take next: '), m.eligible_next.join(', ')) : null)),
           Object.keys(r.shared_courses_between_minors).length ? h('div', { class: 'alert info' }, 'Shared between minors: ', Object.entries(r.shared_courses_between_minors).map(([k, v]) => `${k}: ${v.join(', ')}`).join(' · ')) : null);

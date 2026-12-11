@@ -73,9 +73,10 @@ export const addDays = (n) => { const d = new Date(); d.setDate(d.getDate() + n)
 
 export function table(cols, rows, opts = {}) {
   if (!rows || !rows.length) return h('div', { class: 'tbl-wrap' }, h('div', { class: 'empty' }, opts.empty || 'Nothing to show yet.'));
-  return h('div', { class: 'tbl-wrap' }, h('table', null,
+  // On narrow screens rows stack into labelled blocks (CSS .tbl-stack), so no column is pushed off-screen; opts.stack === false keeps a grid.
+  return h('div', { class: `tbl-wrap${opts.stack === false ? '' : ' tbl-stack'}` }, h('table', null,
     h('thead', null, h('tr', null, cols.map(c => h('th', null, c.label)))),
-    h('tbody', null, rows.map(r => h('tr', null, cols.map(c => h('td', { class: c.class }, c.render ? c.render(r) : (r[c.key] ?? '—'))))))));
+    h('tbody', null, rows.map(r => h('tr', null, cols.map(c => h('td', { class: c.class, 'data-label': c.label || null }, c.render ? c.render(r) : (r[c.key] ?? '—'))))))));
 }
 
 export function tabs(container, items, initial) {

@@ -2,7 +2,7 @@ import { api } from '../api.js';
 import { h, clear, table, badge, tabs, toast, confirmDialog, pageHead, fmtDateTime, statCard } from '../ui.js';
 
 export async function render(root, ctx) {
-  root.append(pageHead('Official GIKI Data', 'Ask GIKI knowledge base and course catalogue, imported only from giki.edu.pk with source tracking.'));
+  root.append(pageHead('Official GIKI Data', 'Ask GIKI sources and the official course catalogue from giki.edu.pk.'));
   const st = await api.get('/api/admin/knowledge/status');
   root.append(h('div', { class: 'grid g4' }, statCard('Official sources', st.totals.sources), statCard('Indexed passages', st.totals.chunks, `${st.totals.embedded} with vector embeddings`), statCard('Courses with source', st.totals.courses_with_source), statCard('Open review flags', st.totals.open_flags)));
   root.append(h('div', { class: 'card' }, h('div', { class: 'row' }, h('button', { class: 'btn primary', disabled: st.running, onclick: async () => { if (!(await confirmDialog('Refresh official data?', 'Re-crawls the configured pages and documents on giki.edu.pk only (robots.txt honoured, rate limited), re-indexes changed documents and re-validates the course catalogue. This can take several minutes.', 'Start refresh'))) return; try { await api.post('/api/admin/knowledge/refresh'); toast('Refresh started in the background.', 'ok'); setTimeout(ctx.refresh, 1500); } catch (e) { toast(e.message, 'bad'); } } }, st.running ? 'Refresh running…' : 'Refresh from giki.edu.pk'),
@@ -26,7 +26,7 @@ async function sources() {
 
 async function programmes(ctx) {
   const rows = await api.get('/api/admin/knowledge/programs');
-  return h('div', null, h('div', { class: 'alert info' }, 'Semester-wise degree plans imported from the Undergraduate Prospectus 2025. A plan marked “needs review” has rows that could not be read unambiguously (or whose credit total does not match the printed total); nothing was guessed. The import is repeatable and never overwrites hand-made courses.'),
+  return h('div', null, h('div', { class: 'alert info' }, 'Degree plans from the Undergraduate Prospectus 2025. A plan marked “needs review” has rows that could not be read reliably; nothing was guessed. Re-importing never overwrites courses created by hand.'),
     h('p', null, h('button', { class: 'btn primary', onclick: async () => { if (!(await confirmDialog('Re-run the curriculum import?', 'Re-reads the stored prospectus. It is idempotent: unchanged data stays unchanged.', 'Import'))) return; try { const r = await api.post('/api/admin/knowledge/curriculum-import'); toast(`Done: ${r.programs} programmes, ${r.program_rows} plan rows, ${r.courses_created} new catalogue courses.`, 'ok', 7000); ctx.refresh(); } catch (e) { toast(e.message, 'bad', 7000); } } }, 'Re-run curriculum import')),
     table([{ label: 'Programme', render: p => h('div', null, h('b', null, p.name), h('div', { class: 'small muted' }, p.faculty)) }, { label: 'Plan rows', key: 'rows' }, { label: 'Tracks', key: 'tracks' }, { label: 'Page', key: 'source_page' },
       { label: 'Status', render: p => badge(p.plan_status.replace('_', ' '), p.plan_status === 'parsed' ? 'ok' : 'warn') },

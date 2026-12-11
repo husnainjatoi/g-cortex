@@ -2,7 +2,7 @@ import { api, qs } from '../api.js';
 import { h, put, clear, table, badge, tabs, modal, confirmDialog, toast, field, select, form, pageHead, fmtDate, fmtDateTime, money, addDays, errorBox } from '../ui.js';
 
 export async function render(root, ctx) {
-  root.append(pageHead('Mess', 'Your estimated and finalized monthly bills, payments, meal attendance and refundable security deposit.'));
+  root.append(pageHead('Mess', 'Bills, payments, dining QR, meals and your refundable security deposit.'));
   const holder = h('div'); root.append(holder);
   tabs(holder, [
     { key: 'bill', label: 'My bill', render: () => bill(ctx) },
@@ -25,18 +25,18 @@ async function bill(ctx) {
     const fin = b.kind === 'finalized';
     put(body,
       fin ? h('div', { class: 'alert ok' }, h('b', null, `FINALIZED invoice for ${b.month}. `), b.explanation)
-          : [h('div', { class: 'alert info', id: 'estimate-disclaimer' }, h('b', null, `ESTIMATE for ${b.month} — not an invoice, nothing is payable. `), b.disclaimer), b.amount_pkr == null ? h('div', { class: 'alert warn' }, b.explanation) : null],
+          : [h('div', { class: 'alert info', id: 'estimate-disclaimer' }, h('b', null, `ESTIMATE for ${b.month} — not an invoice, nothing is payable. `), b.disclaimer)],
       h('div', { class: 'grid g4' },
         h('div', { class: 'card stat', id: 'bill-card', 'data-status': b.status }, h('div', { class: 'l' }, fin ? `Invoice total · ${b.month}` : `Your estimated bill · ${b.month}`),
           h('div', { class: 'v', id: 'bill-amount' }, b.amount_pkr == null ? 'Not available yet' : b.status === 'not_participating' ? 'No charge' : money(b.amount_pkr)),
-          h('div', { class: 's' }, fin ? `${b.invoice.status} · balance ${money(b.invoice.balance_pkr)}` : b.status === 'not_participating' ? 'no verified meals this month' : b.status === 'unavailable' ? 'expenditure not recorded yet' : 'estimate only')),
+          h('div', { class: 's' }, fin ? `${b.invoice.status} · balance ${money(b.invoice.balance_pkr)}` : b.amount_pkr == null ? (b.expense_entries ? 'no verified meals recorded yet' : 'food expenditure not recorded yet') : b.status === 'not_participating' ? 'no verified meals this month' : 'estimate only')),
         h('div', { class: 'card stat' }, h('div', { class: 'l' }, 'Total food expenditure'), h('div', { class: 'v' }, b.expense_entries ? money(b.total_food_expenditure_pkr) : '—'), h('div', { class: 's' }, b.expense_entries ? `recorded ${fmtDate(b.expenditure_updated_at)}` : 'not recorded by the Mess Office yet')),
         h('div', { class: 'card stat' }, h('div', { class: 'l' }, 'Students using the mess'), h('div', { class: 'v' }, b.students_using_mess), h('div', { class: 's' }, 'distinct students with verified entries')),
         h('div', { class: 'card stat', id: 'bill-attendance' }, h('div', { class: 'l' }, 'Your verified meals'), h('div', { class: 'v' }, b.meals_total ?? 0), h('div', { class: 's' }, `on ${b.days_consumed} day(s) · ${b.meals.breakfast} breakfast · ${b.meals.lunch} lunch · ${b.meals.dinner} dinner`))),
       h('div', { class: 'card' }, h('h2', null, 'How this is calculated'),
         h('p', null, h('b', null, 'Estimated bill per student = total food expenditure ÷ number of distinct verified students using the mess.')),
         b.expense_entries && b.students_using_mess ? h('p', null, `${money(b.total_food_expenditure_pkr)} ÷ ${b.students_using_mess} students = ${money(b.estimated_per_student_pkr)}${b.days_consumed ? '' : ' — you have no verified meals this month, so you are not part of the shared cost and have nothing to pay'}`) : h('p', { class: 'muted' }, 'The calculation appears once the Mess Office has recorded the month\'s food expenditure and at least one student has a verified meal entry.'),
-        h('p', { class: 'small muted' }, 'Only verified entries are counted. This figure is calculated by the server; the portal does not compute bills itself.'), b.expenditure_updated_at ? h('p', { class: 'small muted' }, `Expenditure last updated ${fmtDateTime(b.expenditure_updated_at)}.`) : null,
+        h('p', { class: 'small muted' }, 'Only verified meal entries are counted.'),
         h('p', { class: 'small' }, h('b', null, 'Your PKR 15,000 security deposit is separate: '), 'it is refundable, is not a prepaid balance and is never used to pay monthly bills automatically.')),
       b.previous_invoice ? h('div', { class: 'card flat' }, h('b', null, 'Previous invoice: '), `${b.previous_invoice.billing_month_label} · ${money(b.previous_invoice.total_pkr)} · ${b.previous_invoice.status} · balance ${money(b.previous_invoice.balance_pkr)}`) : null,
       h('div', { class: 'card flat' }, h('b', null, 'Outstanding on all finalized invoices: '), money(b.outstanding_total_pkr), ' ', b.outstanding_total_pkr > 0 ? h('a', { href: '#/mess', onclick: (e) => { e.preventDefault(); document.querySelectorAll('.tabs button')[1].click(); } }, 'Pay / submit receipt') : null));
