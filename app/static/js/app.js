@@ -153,7 +153,7 @@ function renderForcePasswordChange() {
   root.append(h('div', { class: 'force-wrap' }, h('div', { class: 'force-card', id: 'force-password' },
     h('img', { src: '/static/img/logo.png', alt: 'G-Cortex', style: 'height:44px' }),
     h('h1', { style: 'margin:10px 0 6px' }, `Welcome to G-Cortex, ${S.user.full_name.split(' ')[0]}`),
-    h('p', { class: 'muted' }, 'Your account was created with a temporary password that is based on information the university already holds. To keep your account and personal records safe, please choose a private password before you continue.'),
+    h('p', { class: 'muted' }, 'You signed in with a temporary password issued by the university. To keep your account and personal records safe, please choose a private password before you continue.'),
     h('div', { class: 'alert warn' }, 'You cannot use the portal until you set a new password.'), f,
     h('p', { style: 'margin-top:14px' }, h('button', { class: 'linkbtn', type: 'button', onclick: async () => { await api.post('/api/auth/logout').catch(() => {}); S.user = null; location.hash = ''; renderLogin(); } }, 'Sign out')))));
 }

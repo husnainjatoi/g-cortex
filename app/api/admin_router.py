@@ -69,6 +69,15 @@ class UserCreate(BaseModel):
 
 class ResetBody(BaseModel):
     user_ids: list[str] = Field(min_length=1, max_length=500)
+    confirmation: str | None = Field(default=None, max_length=64)
+    overwrite_personal: bool = False
+
+
+class ProvisionBody(BaseModel):
+    mode: str = Field(default="needs_provisioning", max_length=20)
+    user_ids: list[str] | None = Field(default=None, max_length=500)
+    confirmation: str | None = Field(default=None, max_length=64)
+    overwrite_personal: bool = False
 
 
 def _no_store(response: Response) -> None:
@@ -185,8 +194,25 @@ def reset_initial(user_id: str, response: Response, actor: Actor = Depends(curre
 
 @router.post("/users/reset-initial-passwords")
 def reset_initial_bulk(body: ResetBody, response: Response, actor: Actor = Depends(current_actor)):
+    """Selected accounts. One account: direct reset (the portal asks first). Several: only with the confirmation from
+    POST /users/provisioning/preview (mode 'selected')."""
     _no_store(response)
-    return auth.provision_initial_passwords(actor, body.user_ids)
+    if len(set(body.user_ids)) == 1:
+        return auth.provision_initial_passwords(actor, body.user_ids)
+    return auth.run_provisioning(actor, "selected", body.confirmation or "", body.user_ids, body.overwrite_personal)
+
+
+@router.post("/users/provisioning/preview")
+def provisioning_preview(body: ProvisionBody, actor: Actor = Depends(current_actor)):
+    """Which accounts a bulk run would change (no passwords, nothing changed)."""
+    return auth.preview_provisioning(actor, body.mode, body.user_ids)
+
+
+@router.post("/users/provisioning")
+def provisioning_run(body: ProvisionBody, response: Response, actor: Actor = Depends(current_actor)):
+    """Run a previewed bulk provisioning; returns the temporary passwords once."""
+    _no_store(response)
+    return auth.run_provisioning(actor, body.mode, body.confirmation or "", body.user_ids, body.overwrite_personal)
 
 
 @router.post("/users/{user_id}/password")

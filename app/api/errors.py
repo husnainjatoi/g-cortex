@@ -62,7 +62,8 @@ def friendly_message(err: dict) -> str:
 
 
 async def validation_handler(request: Request, exc: RequestValidationError):
-    logger.info("validation failed on %s: %s", request.url.path, exc.errors())
+    # Only where and why: submitted values (which may be passwords) never reach the log.
+    logger.info("validation failed on %s: %s", request.url.path, [(e.get("type"), tuple(e.get("loc", ()))) for e in exc.errors()])
     fields: dict[str, str] = {}
     messages: list[str] = []
     for e in exc.errors():

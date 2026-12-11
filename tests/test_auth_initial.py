@@ -141,12 +141,13 @@ def test_provisioning_never_touches_administrators_or_the_caller(actors, new_acc
     assert auth.login("ini1@giki.edu.pk", TEMP["ini1@giki.edu.pk"])                                # ... and nothing at all was changed
     with pytest.raises(ValidationFailed):
         auth.provision_initial_password(actors["super"], "ADMIN01")
-    res = auth.provision_all_initial(actors["super"], only_missing=False)
+    pv = auth.preview_provisioning(actors["super"], "all")
+    res = auth.run_provisioning(actors["super"], "all", pv["confirmation"], overwrite_personal=True)
     ids = {c["user_id"] for c in res["credentials"]}
     assert {"INI001", "INIF01", "2024405", "FAC001"} <= ids and not ids & {"ADMIN01", "INIA01", "ADMACAD", "ADMMESS", "ADMREQ"}
     assert db.query_one("SELECT password_hash FROM users WHERE user_id='ADMIN01'")["password_hash"] == admin_hash
     assert len({c["temporary_password"] for c in res["credentials"]}) == len(res["credentials"])  # unique per account
-    assert auth.provision_all_initial(actors["super"], only_missing=True)["credentials"] == []     # everyone has one now
+    assert auth.preview_provisioning(actors["super"])["counts"]["none"] == 0                       # everyone has one now
     for uid in ("2024405", "2024668", "2024662", "FAC001", "FAC002"):                              # restore the shared test accounts
         auth.set_password(None, uid, PASSWORD, must_change=False)
 
@@ -160,7 +161,9 @@ def test_only_super_admin_can_reset_initial_credentials(app, actors, new_account
     assert c.post("/api/admin/users/reset-initial-passwords", json={"user_ids": ["INI001"]}).status_code == 403
     s = client(app)
     s.post("/api/auth/login", json={"email": "dsa@giki.edu.pk", "password": PASSWORD})
-    r = s.post("/api/admin/users/reset-initial-passwords", json={"user_ids": ["INI001", "INIF01"]})
+    assert s.post("/api/admin/users/reset-initial-passwords", json={"user_ids": ["INI001", "INIF01"]}).status_code == 409  # several: preview first
+    pv = s.post("/api/admin/users/provisioning/preview", json={"mode": "selected", "user_ids": ["INI001", "INIF01"]}).json()
+    r = s.post("/api/admin/users/reset-initial-passwords", json={"user_ids": ["INI001", "INIF01"], "confirmation": pv["confirmation"]})
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
     creds = {x["user_id"]: x["temporary_password"] for x in r.json()["credentials"]}
     assert auth.login("ini1@giki.edu.pk", creds["INI001"])[2] is True
@@ -175,12 +178,10 @@ def test_only_super_admin_can_reset_initial_credentials(app, actors, new_account
             cur.execute("DELETE FROM users WHERE user_id='INI777'")
 
 
-def test_cli_writes_credentials_to_a_private_file(tmp_path, capsys):
+def test_cli_has_no_file_output():
+    import inspect
     from app import cli
-    out = tmp_path / "creds.tsv"
-    cli._show_credentials([{"user_id": "X1", "role": "student", "email": "x1@giki.edu.pk", "temporary_password": "Abcdefgh2345"}], str(out))
-    assert oct(os.stat(out).st_mode & 0o777) == "0o600" and "Abcdefgh2345" in out.read_text()
-    assert "Abcdefgh2345" not in capsys.readouterr().out                                            # not echoed to the screen when a file is used
+    assert "--output" not in inspect.getsource(cli) and "open(" not in inspect.getsource(cli)   # credentials only ever go to the terminal
 
 
 def test_login_rate_limiting(app, monkeypatch):

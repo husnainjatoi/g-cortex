@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from app import config, db
 from . import audit
 from .actor import Actor, SCOPES
-from .errors import Forbidden, NotFound, Unauthenticated, ValidationFailed, Conflict
+from .errors import Forbidden, NotFound, Unauthenticated, ValidationFailed, Conflict, RuleViolation
 
 _SCRYPT = dict(n=2 ** 14, r=8, p=1, dklen=32)
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -286,6 +286,7 @@ def list_users(actor: Actor, role: str | None = None, q: str | None = None) -> l
         where.append("(u.user_id ILIKE %s OR u.full_name ILIKE %s OR u.email ILIKE %s)"); params += [f"%{q}%"] * 3
     return db.query(
         f"""SELECT u.user_id, u.full_name, u.role, u.email, u.is_active, (u.password_hash IS NOT NULL) AS has_password, (u.date_of_birth IS NOT NULL) AS has_dob, u.must_change_password,
+                   CASE WHEN u.password_hash IS NULL THEN 'none' WHEN u.must_change_password THEN 'temporary' ELSE 'personal' END AS credential_state,
                    COALESCE(string_agg(s.scope, ',' ORDER BY s.scope), '') AS scopes
             FROM users u LEFT JOIN admin_scopes s USING (user_id)
             {('WHERE ' + ' AND '.join(where)) if where else ''} GROUP BY u.user_id ORDER BY u.role, u.user_id""", params)
@@ -302,7 +303,7 @@ def set_date_of_birth(actor: Actor | None, user_id: str, dob) -> None:
         audit.log(cur, actor, "user.set_dob", "user", user_id)
 
 
-def _issue(cur, actor: Actor | None, user_id: str) -> dict:
+def _issue(cur, actor: Actor | None, user_id: str, taken: set | None = None) -> dict:
     cur.execute("SELECT user_id, role, full_name, email, is_active FROM users WHERE user_id=%s FOR UPDATE", (user_id,))
     u = cur.fetchone()
     if not u:
@@ -312,6 +313,10 @@ def _issue(cur, actor: Actor | None, user_id: str) -> dict:
     if actor is not None and actor.user_id == user_id:
         raise ValidationFailed("You cannot reset your own account here.")
     pw = generate_initial_password()
+    while taken is not None and pw in taken:                 # every account in one batch gets a different password
+        pw = generate_initial_password()
+    if taken is not None:
+        taken.add(pw)
     cur.execute("UPDATE users SET password_hash=%s, must_change_password=TRUE, failed_logins=0, locked_until=NULL WHERE user_id=%s", (hash_password(pw), user_id))
     cur.execute("UPDATE auth_sessions SET revoked=TRUE WHERE user_id=%s", (user_id,))
     audit.log(cur, actor, "user.reset_initial_password", "user", user_id)       # the password itself is never logged
@@ -333,15 +338,88 @@ def provision_initial_passwords(actor: Actor | None, user_ids: list[str]) -> dic
     if len(ids) > 500:
         raise ValidationFailed("At most 500 accounts can be reset at once.")
     with db.tx() as cur:
-        creds = [_issue(cur, actor, uid) for uid in ids]
+        taken: set = set()
+        creds = [_issue(cur, actor, uid, taken) for uid in ids]
     return {"credentials": creds, "must_change_password": True}
 
 
-def provision_all_initial(actor: Actor | None = None, only_missing: bool = True) -> dict:
-    """Random temporary passwords for every active student and faculty account (only those without a password unless only_missing=False).
-    Administrators are never included."""
-    rows = db.query("SELECT user_id FROM users WHERE is_active AND role IN ('student','faculty') " + ("AND password_hash IS NULL " if only_missing else "") + "ORDER BY user_id")
-    if not rows:
-        return {"credentials": [], "provisioned": []}
-    res = provision_initial_passwords(actor, [r["user_id"] for r in rows])
-    return {"credentials": res["credentials"], "provisioned": [c["user_id"] for c in res["credentials"]]}
+# ── Bulk provisioning: preview, then an explicit confirmation ──
+# Credential state of an account: none (no password), temporary (an issued password not yet replaced; must_change_password) or
+# personal (the user has chosen their own). "needs_provisioning" = active students/faculty in state none or temporary, so a bulk run
+# never touches a password a user has chosen. Replacing personal passwords needs mode "all"/"selected" AND overwrite_personal.
+PROVISION_MODES = ("needs_provisioning", "all", "selected")
+_STATE_SQL = "CASE WHEN password_hash IS NULL THEN 'none' WHEN must_change_password THEN 'temporary' ELSE 'personal' END"
+
+
+def _targets(cur, actor: Actor | None, mode: str, user_ids: list[str] | None, lock: bool) -> tuple[list[dict], list[dict]]:
+    if mode not in PROVISION_MODES:
+        raise ValidationFailed("Choose which accounts to provision.")
+    cols = f"user_id, full_name, email, role, is_active, {_STATE_SQL} AS credential_state"
+    tail = " ORDER BY user_id" + (" FOR UPDATE" if lock else "")
+    excluded: list[dict] = []
+    if mode == "selected":
+        ids = list(dict.fromkeys(u.strip() for u in (user_ids or []) if u and u.strip()))
+        if not ids:
+            raise ValidationFailed("Select at least one student or faculty account.")
+        if len(ids) > 500:
+            raise ValidationFailed("At most 500 accounts can be reset at once.")
+        cur.execute(f"SELECT {cols} FROM users WHERE user_id = ANY(%s){tail}", (ids,))
+        found = {r["user_id"]: dict(r) for r in cur.fetchall()}
+        rows = []
+        for uid in ids:
+            r = found.get(uid)
+            if not r:
+                excluded.append({"user_id": uid, "reason": "not found"})
+            elif r["role"] not in ("student", "faculty"):
+                excluded.append({"user_id": uid, "reason": "administrator"})
+            elif actor is not None and uid == actor.user_id:
+                excluded.append({"user_id": uid, "reason": "your own account"})
+            else:
+                rows.append(r)
+        return rows, excluded
+    where = "is_active AND role IN ('student','faculty')" + ("" if mode == "all" else " AND (password_hash IS NULL OR must_change_password)")
+    cur.execute(f"SELECT {cols} FROM users WHERE {where}{tail}")
+    return [dict(r) for r in cur.fetchall()], excluded
+
+
+def _fingerprint(mode: str, rows: list[dict]) -> str:
+    """Identifies exactly what the administrator saw in the preview; the run is refused if the target set has changed since."""
+    return hashlib.sha256((mode + "|" + ";".join(f"{r['user_id']}:{r['credential_state']}" for r in rows)).encode()).hexdigest()[:32]
+
+
+def preview_provisioning(actor: Actor | None, mode: str = "needs_provisioning", user_ids: list[str] | None = None) -> dict:
+    """What a bulk provisioning run would do. Changes nothing and returns no password."""
+    if actor is not None:
+        actor.require_scope("super")
+    with db.tx() as cur:
+        rows, excluded = _targets(cur, actor, mode, user_ids, lock=False)
+    counts = {k: sum(1 for r in rows if r["credential_state"] == k) for k in ("none", "temporary", "personal")}
+    return {"mode": mode, "accounts": [{k: r[k] for k in ("user_id", "full_name", "email", "role", "credential_state")} for r in rows],
+            "count": len(rows), "counts": counts, "overwrites_personal": counts["personal"], "excluded": excluded,
+            "confirmation": _fingerprint(mode, rows)}
+
+
+def run_provisioning(actor: Actor | None, mode: str, confirmation: str, user_ids: list[str] | None = None,
+                     overwrite_personal: bool = False) -> dict:
+    """Issue random temporary passwords to the previewed accounts (all or nothing). Refused if the accounts changed since the preview,
+    if the selection contains an administrator/unknown account/the caller, or if it would replace a user-chosen password without
+    overwrite_personal. The passwords exist only in this result."""
+    if actor is not None:
+        actor.require_scope("super")
+    with db.tx() as cur:
+        rows, excluded = _targets(cur, actor, mode, user_ids, lock=True)
+        if excluded:
+            raise ValidationFailed("These accounts cannot be reset here: " + ", ".join(f"{e['user_id']} ({e['reason']})" for e in excluded) + ".")
+        if not rows:
+            raise RuleViolation("No account needs a temporary password.", code="nothing_to_provision")
+        if not confirmation or not hmac.compare_digest(str(confirmation), _fingerprint(mode, rows)):
+            raise Conflict("The accounts have changed since the preview. Please review the preview again.", code="preview_stale")
+        personal = sum(1 for r in rows if r["credential_state"] == "personal")
+        if personal and not overwrite_personal:
+            raise RuleViolation(f"{personal} account(s) already use a password chosen by their owner. Confirm explicitly to replace them.",
+                                code="confirm_overwrite", details={"personal": personal})
+        taken: set = set()
+        creds = [_issue(cur, actor, r["user_id"], taken) for r in rows]
+        audit.log(cur, actor, "user.provision_bulk", "user", None, detail={"mode": mode, "accounts": len(creds), "replaced_personal": personal,
+                                                                        "user_ids": [c["user_id"] for c in creds][:500]})
+    return {"credentials": creds, "count": len(creds), "replaced_personal": personal, "must_change_password": True}

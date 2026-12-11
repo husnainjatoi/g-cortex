@@ -63,16 +63,18 @@ rejects UPDATE/DELETE/TRUNCATE). Migration 003 adds monthly billing (immutable i
 ### Provisioning accounts (no credentials live in source code)
 Roles are stored in `users.role` and `admin_scopes`; the login page never selects a role.
 ```bash
-python -m app.cli provision-all --output ~/initial.tsv     # random temporary passwords for students/faculty without one (never admins)
-python -m app.cli provision-all --include-existing --output ~/initial.tsv   # ... and reset those that already have one
-python -m app.cli reset-initial 2024405 FAC001             # new temporary password(s) for selected accounts, shown once
+python -m app.cli provision-all                  # preview: students/faculty without a password of their own (never admins)
+python -m app.cli provision-all --yes            # ... issue them random temporary passwords, printed once
+python -m app.cli reset-initial 2024405 FAC001   # new temporary password(s) for selected accounts; --yes needed to replace a password the user chose
 python -m app.cli create-admin ADMIN02 registrar@giki.edu.pk "Registrar Office" --scopes academic
 python -m app.cli create-student 2024999 u2024999@giki.edu.pk "New Student"   # prints its temporary password once
 python -m app.cli set-password ADMIN01              # hidden prompt, or GCORTEX_PASSWORD env var; never a CLI argument
 ```
 Temporary passwords are 12 random characters (no 0/O/1/l/I), never derived from personal data, stored only as scrypt hashes, shown once
-(screen, or a mode-600 file with `--output`) and must be changed at first sign-in; nobody can retrieve them later. In the portal,
-**Users & Roles** resets one or several selected student/faculty accounts and shows the new passwords once. Administrator accounts are
+on the terminal or in the portal (never written to a file by the tool) and must be changed at first sign-in; nobody can retrieve them later.
+In the portal, **Users & Roles** shows each account's password state (no password / temporary / own password); *Provision accounts* and
+multi-account resets show a server-side preview first and run only with that preview's confirmation (replacing passwords users chose
+themselves needs an extra acknowledgement); the new passwords are shown once. Administrator accounts are
 never included in these resets (no accidental lock-out) and keep the `ADMIN_INITIAL_PASSWORD` bootstrap / `set-password` route.
 Admin scopes separate responsibilities: `academic` (courses), `mess`, `requisition` (approvals, venues, sports, equipment) and `super`
 (users, settings, audit; implies all). Administrators can later manage users from **Users & Roles** in the portal.

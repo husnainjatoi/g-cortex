@@ -4,19 +4,18 @@
   python -m app.cli create-student 2024999 u2024999@giki.edu.pk "New Student"   # random temporary password, shown once (--choose-password to type one)
   python -m app.cli set-password USER_ID
   python -m app.cli set-dob USER_ID 2003-05-17
-  python -m app.cli provision-all [--include-existing] [--output FILE]   # random temporary passwords for students/faculty (never admins), shown once
-  python -m app.cli reset-initial USER_ID [USER_ID ...] [--output FILE]  # new random temporary password(s); must be changed at next sign-in
+  python -m app.cli provision-all [--include-personal] [--yes]   # preview; with --yes: random temporary passwords for students/faculty
+                                                                  # without a personal password (never admins), shown once
+  python -m app.cli reset-initial USER_ID [USER_ID ...] [--yes]  # new random temporary password(s); --yes also replaces a personal one
   python -m app.cli synthetic-grades 2024405 ...               # TEST accounts only: realistic letter grades, marked synthetic
   python -m app.cli synthetic-offerings BSCS --semesters 3 5 7  # generated clash-free offerings, marked synthetic (--clear withdraws them)
   python -m app.cli complete-catalogue      # description, instructor and rooms for every course (official where found, else generated)
 Chosen passwords are read from a hidden prompt (or GCORTEX_PASSWORD) and are never accepted as command-line arguments. Generated temporary
-passwords are shown once (or written to a mode-600 file with --output) and stored only as salted hashes.
+passwords are printed once to this terminal, never written to a file by the tool, and stored only as salted hashes.
 """
 import argparse
 import getpass
 import os
-import secrets
-import string
 import sys
 
 from app import db
@@ -33,26 +32,21 @@ def _password(confirm: bool = True) -> str:
     return pw
 
 
-def _temp_password() -> str:
-    alphabet = string.ascii_letters + string.digits
-    while True:
-        pw = "".join(secrets.choice(alphabet) for _ in range(12))
-        if any(c.isdigit() for c in pw) and any(c.isalpha() for c in pw):
-            return pw
-
-
-def _show_credentials(creds: list[dict], output: str | None) -> None:
-    """One-time display of temporary passwords: on the screen, or in a file only the current user can read. They are not stored anywhere else."""
+def _show_credentials(creds: list[dict]) -> None:
+    """One-time display of temporary passwords on this terminal. The tool writes them nowhere else."""
     lines = [f"{c['user_id']}\t{c['role']}\t{c['email']}\t{c['temporary_password']}" for c in creds]
     text = "user_id\trole\temail\ttemporary_password\n" + "\n".join(lines) + "\n"
-    if output:
-        fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as fh:
-            fh.write(text)
-        os.chmod(output, 0o600)
-        print(f"{len(creds)} temporary password(s) written to {output} (readable only by you). Users must change them at first sign-in.")
-    else:
-        print(text + f"{len(creds)} temporary password(s) shown once; users must change them at first sign-in.")
+    print(text + f"{len(creds)} temporary password(s) shown once; users must change them at first sign-in.")
+
+
+def _show_preview(pv: dict) -> None:
+    c = pv["counts"]
+    print(f"{pv['count']} account(s): {c['none']} without a password, {c['temporary']} with an unused temporary password, "
+          f"{c['personal']} with a password chosen by the user")
+    for a in pv["accounts"]:
+        print(f"  {a['user_id']}\t{a['role']}\t{a['credential_state']}\t{a['full_name']}")
+    for e in pv["excluded"]:
+        print(f"  skipped {e['user_id']}: {e['reason']}")
 
 
 def main(argv=None):
@@ -65,12 +59,12 @@ def main(argv=None):
     for x in (s, f):
         x.add_argument("--choose-password", action="store_true", help="type a temporary password instead of generating a random one")
     p = sub.add_parser("set-password"); p.add_argument("user_id")
-    pa = sub.add_parser("provision-all", help="random temporary passwords for student/faculty accounts without one (administrators are never included)")
-    pa.add_argument("--include-existing", action="store_true", help="also reset student/faculty accounts that already have a password")
-    pa.add_argument("--output", help="write the credentials to this file (mode 600) instead of the screen")
+    pa = sub.add_parser("provision-all", help="preview, then (with --yes) random temporary passwords for active students/faculty that have no personal password (never administrators)")
+    pa.add_argument("--include-personal", action="store_true", help="also replace passwords users have chosen themselves")
+    pa.add_argument("--yes", action="store_true", help="carry out the previewed provisioning")
     d = sub.add_parser("set-dob"); d.add_argument("user_id"); d.add_argument("dob")
     r = sub.add_parser("reset-initial", help="new random temporary password(s) for student/faculty accounts, shown once")
-    r.add_argument("user_ids", nargs="+"); r.add_argument("--output", help="write the credentials to this file (mode 600) instead of the screen")
+    r.add_argument("user_ids", nargs="+"); r.add_argument("--yes", action="store_true", help="also replace passwords the users have chosen themselves")
     dp = sub.add_parser("init-demo-progress", help="mark earlier semesters passed and the current one in progress for EXPLICITLY named demo/seed students")
     dp.add_argument("students", nargs="+"); dp.add_argument("--program", default=None); dp.add_argument("--track", default=None)
     sg = sub.add_parser("synthetic-grades", help="give the synthetic/seed records of the named TEST students realistic letter grades and terms (marked synthetic)")
@@ -91,7 +85,7 @@ def main(argv=None):
                                password=_password() if args.choose_password else None, use_initial_password=not args.choose_password)
         print(f"created {role} {args.user_id}")
         if res.get("temporary_password"):
-            _show_credentials([{"user_id": args.user_id, "email": args.email, "role": role, "temporary_password": res["temporary_password"]}], None)
+            _show_credentials([{"user_id": args.user_id, "email": args.email, "role": role, "temporary_password": res["temporary_password"]}])
     elif args.cmd == "set-password":
         auth.set_password(None, args.user_id, _password(), must_change=False)
         print("password updated")
@@ -99,7 +93,11 @@ def main(argv=None):
         auth.set_date_of_birth(None, args.user_id, args.dob)
         print("date of birth saved")
     elif args.cmd == "reset-initial":
-        _show_credentials(auth.provision_initial_passwords(None, args.user_ids)["credentials"], args.output)
+        pv = auth.preview_provisioning(None, "selected", args.user_ids)
+        if pv["excluded"] or (pv["overwrites_personal"] and not args.yes):
+            _show_preview(pv)
+            sys.exit("Nothing changed." + (" Re-run with --yes to replace the personal password(s) listed above." if not pv["excluded"] else ""))
+        _show_credentials(auth.run_provisioning(None, "selected", pv["confirmation"], args.user_ids, overwrite_personal=args.yes)["credentials"])
     elif args.cmd == "init-demo-progress":
         import json
         from app.services import curriculum
@@ -124,11 +122,15 @@ def main(argv=None):
             out = seed_academic.schedule_synthetic_offerings(SYSTEM, args.program, args.semesters, args.capacity, clear=args.clear)
         print(json.dumps(out, indent=2, default=str))
     elif args.cmd == "provision-all":
-        res = auth.provision_all_initial(None, only_missing=not args.include_existing)
-        if not res["credentials"]:
-            print("no student or faculty account needed a temporary password")
+        mode = "all" if args.include_personal else "needs_provisioning"
+        pv = auth.preview_provisioning(None, mode)
+        if not pv["count"]:
+            print("no student or faculty account needs a temporary password")
+        elif not args.yes:
+            _show_preview(pv)
+            print("Preview only: nothing changed. Re-run with --yes to issue these temporary passwords.")
         else:
-            _show_credentials(res["credentials"], args.output)
+            _show_credentials(auth.run_provisioning(None, mode, pv["confirmation"], overwrite_personal=args.include_personal)["credentials"])
 
 if __name__ == "__main__":
     main()
