@@ -38,10 +38,10 @@ def test_cost_is_shared_by_students_with_verified_meals(actors, at):
     with db.tx() as cur:                                                   # not verified consumption: never counted
         cur.execute("INSERT INTO mess_ledger (user_id, meal_date, meal_type, status, source) VALUES ('2024662','2026-11-06','lunch','no-show','manual'), ('2024662','2026-11-07','lunch','rebated','manual')")
     o, rows = _agree(actors)
-    assert (o["total_food_expenditure_pkr"], o["students_using_mess"], o["estimated_per_student_pkr"]) == (90_000.0, 2, 45_000.0)
+    assert (o["total_food_expenditure_pkr"], o["students_using_mess"], o["student_days_total"], o["cost_per_day_pkr"]) == (90_000.0, 2, 4, 22_500.0)
     a, b, c = rows["2024405"], rows["2024668"], rows["2024662"]
-    assert (a["status"], a["amount_pkr"], a["days_consumed"], a["meals_total"], a["meals"]) == ("estimated", 45_000.0, 3, 4, {"breakfast": 0, "lunch": 3, "dinner": 1})
-    assert (b["status"], b["amount_pkr"], b["meals_total"]) == ("estimated", 45_000.0, 1)          # one meal or many: the same share (no per-day rate)
+    assert (a["status"], a["amount_pkr"], a["days_consumed"], a["meals_total"], a["meals"]) == ("estimated", 67_500.0, 3, 4, {"breakfast": 0, "lunch": 3, "dinner": 1})
+    assert (b["status"], b["amount_pkr"], b["meals_total"]) == ("estimated", 22_500.0, 1)          # shared by days in, not per head
     assert (c["status"], c["amount_pkr"], c["meals_total"]) == ("not_participating", 0.0, 0)
     assert a["registration_no"] == "2024405" and a["full_name"]
     assert sum(r["amount_pkr"] for r in o["students"] if r["status"] == "estimated") == 90_000.0
@@ -53,17 +53,17 @@ def test_cost_is_shared_by_students_with_verified_meals(actors, at):
 def test_missing_expenditure_is_unavailable_not_zero(actors, at):
     eat("2024405", NOV.replace(day=2), "lunch")
     o, rows = _agree(actors)
-    assert o["total_food_expenditure_pkr"] is None and o["estimated_per_student_pkr"] is None and o["students_using_mess"] == 1
-    assert (rows["2024405"]["status"], rows["2024405"]["amount_pkr"]) == ("unavailable", None)
-    assert (rows["2024668"]["status"], rows["2024668"]["amount_pkr"]) == ("not_participating", None)
+    assert o["total_food_expenditure_pkr"] is None and o["cost_per_day_pkr"] is None and o["estimate_basis"] is None and o["students_using_mess"] == 1
+    assert (rows["2024405"]["status"], rows["2024405"]["amount_pkr"]) == ("unavailable", None)       # no expenditure ever recorded: no basis
+    assert (rows["2024668"]["status"], rows["2024668"]["amount_pkr"]) == ("not_participating", 0.0)
     assert billing.estimate_bill(actors["s1"])["amount_pkr"] is None
 
 
 def test_month_without_any_attendance(actors, at):
     billing.add_expense(actors["mess"], "2026-11", 50_000, "food")
     o, rows = _agree(actors)
-    assert o["students_using_mess"] == 0 and o["estimated_per_student_pkr"] is None
-    assert all(r["status"] == "not_participating" and r["amount_pkr"] is None for r in o["students"])
+    assert o["students_using_mess"] == 0 and o["student_days_total"] == 0 and o["cost_per_day_pkr"] is None
+    assert all(r["status"] == "not_participating" and r["amount_pkr"] == 0.0 for r in o["students"])
 
 
 def test_expenditure_correction_updates_every_estimate(actors, at):
@@ -73,8 +73,11 @@ def test_expenditure_correction_updates_every_estimate(actors, at):
     billing.correct_expense(actors["mess"], "2026-11", 120_000, "supplier invoice was missing")
     o, rows = _agree(actors)
     assert o["total_food_expenditure_pkr"] == 120_000.0 and all(rows[u]["amount_pkr"] == 40_000.0 for u in S)
-    eat("2024662", NOV.replace(day=4), "lunch")                            # more meals by a participant: denominator unchanged
+    eat("2024662", NOV.replace(day=3), "lunch")                            # a second meal on the same day: still one day in
     assert _agree(actors)[1]["2024662"]["amount_pkr"] == 40_000.0
+    eat("2024662", NOV.replace(day=4), "lunch")                            # another day in: 4 student-days -> 30,000 per day
+    rows = _agree(actors)[1]
+    assert (rows["2024662"]["amount_pkr"], rows["2024405"]["amount_pkr"]) == (60_000.0, 30_000.0)
 
 
 def test_months_are_independent(actors, at):
@@ -106,7 +109,7 @@ def test_invoiced_month_shows_invoice_and_deposit_untouched(actors, at):
     assert rows["2024405"]["invoice_no"] == "INV-202611-2024405" and rows["2024662"]["status"] == "not_participating"
     assert dep() == deposits and deposits["2024405"]["refundable_balance_pkr"] == 15_000              # deposit is separate: no deduction
     dec, _ = _agree(actors, "2026-12")
-    assert dec["estimated_per_student_pkr"] is None and dec["counts"]["finalized"] == 0
+    assert dec["estimate_basis"] == "previous" and dec["counts"]["finalized"] == 0
 
 
 def test_inactive_students_listed_only_when_they_ate(actors, at):
@@ -129,7 +132,7 @@ def test_listing_requires_mess_scope(actors, at):
     assert stu.get("/api/mess/admin/estimates?month=2026-11").status_code == 403
     assert client(main.app).get("/api/mess/admin/estimates").status_code == 401
     r = adm.get("/api/mess/admin/estimates?month=2026-11")
-    assert r.status_code == 200 and r.json()["month"] == "2026-11" and {"students", "counts", "estimated_per_student_pkr"} <= r.json().keys()
+    assert r.status_code == 200 and r.json()["month"] == "2026-11" and {"students", "counts", "cost_per_day_pkr", "student_days_total", "estimate_basis"} <= r.json().keys()
     assert adm.get("/api/mess/admin/estimates?month=nonsense").status_code in (400, 422)
     mine = stu.get("/api/mess/me/bill?month=2026-11").json()
     assert {"status", "participating", "meals_total"} <= mine.keys()

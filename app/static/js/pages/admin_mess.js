@@ -11,7 +11,7 @@ export async function render(root, ctx) {
 async function billing(ctx) {
   const [rates, sum, dues] = await Promise.all([api.get('/api/mess/admin/rates'), api.get('/api/mess/admin/summary'), api.get('/api/mess/admin/dues')]);
   const wrap = h('div');
-  const mode = h('select', null, [['shared_cost', 'Shared cost (food expenditure ÷ students using the mess)'], ['per_meal', 'Per meal (rate for breakfast/lunch/dinner)'], ['per_day', 'Per day (one daily rate)']].map(([v, t]) => h('option', { value: v, selected: v === rates.billing_mode }, t)));
+  const mode = h('select', null, [['shared_cost', 'Shared cost (food expenditure shared by days in)'], ['per_meal', 'Per meal (rate for breakfast/lunch/dinner)'], ['per_day', 'Per day (one daily rate)']].map(([v, t]) => h('option', { value: v, selected: v === rates.billing_mode }, t)));
   const meal = select(['breakfast', 'lunch', 'dinner', 'daily'], rates.billing_mode === 'per_day' ? 'daily' : 'breakfast'); const rate = h('input', { type: 'number', min: 0, step: '0.01', placeholder: 'PKR' }); const eff = h('input', { type: 'date', value: addDays(0) });
   wrap.append(h('div', { class: 'grid g4' }, h('div', { class: 'card stat' }, h('div', { class: 'l' }, 'Invoiced'), h('div', { class: 'v' }, money(sum.invoiced_pkr))), h('div', { class: 'card stat' }, h('div', { class: 'l' }, 'Collected'), h('div', { class: 'v' }, money(sum.collected_pkr))),
     h('div', { class: 'card stat' }, h('div', { class: 'l' }, 'Outstanding'), h('div', { class: 'v' }, money(sum.outstanding_pkr))), h('div', { class: 'card stat' }, h('div', { class: 'l' }, 'Deposits held'), h('div', { class: 'v' }, money(sum.deposits_held_pkr)))));
@@ -115,19 +115,20 @@ async function expenditure(ctx) {
   const now = new Date(); const cur = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
   const month = h('input', { name: 'month', type: 'month', value: cur }); const amount = h('input', { name: 'amount_pkr', type: 'number', min: 0, step: '0.01', placeholder: 'Total for the month, PKR' }); const note = h('input', { name: 'description', maxlength: 200, placeholder: 'Optional note' });
   const box = h('div', { class: 'card' }, h('h2', null, 'Record monthly food expenditure'),
-    h('p', { class: 'muted' }, 'Enter the total food expenditure for one month. Each participating student\'s estimate is that total divided by the number of students with verified meals in the month. The security deposit is not used here.'),
+    h('p', { class: 'muted' }, 'Enter the total food expenditure for one month. Each student pays a share in proportion to their days in (days with a verified meal). The security deposit is not used here.'),
     h('div', { class: 'form-grid' }, field('Billing month', month), field('Total food expenditure (PKR)', amount), field('Note', note)),
     h('button', { class: 'btn primary', onclick: async () => {
       clearFieldErrors(box);
       try { const r = await api.post('/api/mess/admin/expenses', { month: month.value, amount_pkr: amount.value === '' ? null : Number(amount.value), description: note.value });
-        toast(`Recorded. Estimated bill per student: ${r.estimated_per_student_pkr == null ? 'not available yet (no verified mess users)' : money(r.estimated_per_student_pkr)}.`, 'ok', 7000); ctx.refresh(); }
+        toast(`Recorded. Cost per student-day: ${r.cost_per_day_pkr == null ? 'not available yet (no verified meals this month)' : money(r.cost_per_day_pkr)}.`, 'ok', 7000); ctx.refresh(); }
       catch (e) { if (e.fields && showFieldErrors(box, e.fields)) return; toast(e.message, 'bad', 7000); } } }, 'Record expenditure'));
   wrap.append(box);
   wrap.append(h('div', { class: 'card' }, h('h2', null, 'Monthly expenditure and estimated bills'), table([
     { label: 'Month', render: r => h('b', null, r.label) },
     { label: 'Total food expenditure', render: r => r.total_food_expenditure_pkr == null ? h('span', { class: 'muted' }, 'not recorded') : money(r.total_food_expenditure_pkr) },
     { label: 'Verified students using mess', key: 'students_using_mess' },
-    { label: 'Estimated per student', render: r => r.estimated_per_student_pkr == null ? '—' : h('b', null, money(r.estimated_per_student_pkr)) },
+    { label: 'Student-days', key: 'student_days_total' },
+    { label: 'Cost per student-day', render: r => r.cost_per_day_pkr == null ? '—' : h('b', null, money(r.cost_per_day_pkr)) },
     { label: 'Status', render: r => badge(r.status, { finalized: 'ok', recorded: 'info', 'not recorded': 'mute' }[r.status]) },
     { label: 'Recorded by', render: r => r.recorded ? h('div', null, r.recorded_by || '—', h('div', { class: 'small muted' }, fmtDateTime(r.recorded_at), r.revisions ? ` · ${r.revisions} correction(s)` : '')) : '—' },
     { label: '', render: r => r.recorded && r.status !== 'finalized' ? h('button', { class: 'btn sm', onclick: () => correct(r) }, 'Correct') : r.status === 'finalized' ? h('span', { class: 'small muted' }, 'locked – invoiced') : null }], rows)));
@@ -155,18 +156,18 @@ async function estimates() {
   const month = h('input', { name: 'estimate_month', type: 'month', value: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`, 'aria-label': 'Billing month' });
   const search = h('input', { name: 'estimate_search', type: 'search', placeholder: 'Name or registration no.', 'aria-label': 'Search students' });
   const status = select([['', 'All students'], ['estimated', 'Estimated'], ['not_participating', 'No verified meals'], ['unavailable', 'Expenditure not recorded'], ['finalized', 'Invoiced']], '');
-  const sort = select([['name', 'Sort: name'], ['reg', 'Sort: registration no.'], ['meals', 'Sort: most meals'], ['amount', 'Sort: highest amount']], 'name');
+  const sort = select([['name', 'Sort: name'], ['reg', 'Sort: registration no.'], ['days', 'Sort: most days in'], ['amount', 'Sort: highest amount']], 'name');
   status.setAttribute('aria-label', 'Filter by status'); sort.setAttribute('aria-label', 'Sort students');
   const amountCell = r => r.amount_pkr == null ? h('span', { class: 'muted' }, 'not available') : r.status === 'not_participating' ? h('span', { class: 'muted' }, 'no charge') : h('b', null, money(r.amount_pkr));
   function drawList() {
     if (!data) return;
     const q = search.value.trim().toLowerCase();
     let rows = data.students.filter(r => (!status.value || r.status === status.value) && (!q || r.full_name.toLowerCase().includes(q) || r.registration_no.toLowerCase().includes(q)));
-    const by = { name: (a, b) => a.full_name.localeCompare(b.full_name), reg: (a, b) => a.registration_no.localeCompare(b.registration_no), meals: (a, b) => b.meals_total - a.meals_total, amount: (a, b) => (b.amount_pkr ?? -1) - (a.amount_pkr ?? -1) }[sort.value];
+    const by = { name: (a, b) => a.full_name.localeCompare(b.full_name), reg: (a, b) => a.registration_no.localeCompare(b.registration_no), days: (a, b) => b.days_consumed - a.days_consumed || b.meals_total - a.meals_total, amount: (a, b) => (b.amount_pkr ?? -1) - (a.amount_pkr ?? -1) }[sort.value];
     rows = rows.slice().sort(by);
     put(list, h('p', { class: 'small muted', id: 'estimate-count' }, `${rows.length} of ${data.students.length} students shown`),
       table([{ label: 'Student', render: r => h('div', null, h('b', null, r.full_name), r.program ? h('div', { class: 'small muted' }, r.program) : null) }, { label: 'Reg. no.', key: 'registration_no' },
-        { label: 'Days', key: 'days_consumed' }, { label: 'Verified meals', render: r => r.meals_total ? `${r.meals_total} (B ${r.meals.breakfast} · L ${r.meals.lunch} · D ${r.meals.dinner})` : '0' },
+        { label: 'Days in', key: 'days_consumed' }, { label: 'Verified meals', render: r => r.meals_total ? `${r.meals_total} (B ${r.meals.breakfast} · L ${r.meals.lunch} · D ${r.meals.dinner})` : '0' },
         { label: 'Monthly bill', render: amountCell }, { label: 'Status', render: r => badge(EST_LABEL[r.status], EST_KIND[r.status]) }], rows, { empty: 'No students match.' }));
   }
   async function load() {
@@ -174,9 +175,11 @@ async function estimates() {
     try {
       const d = await api.get('/api/mess/admin/estimates' + qs({ month: month.value }));
       if (mine !== seq) return; data = d;
-      const calc = d.estimated_per_student_pkr != null
-        ? h('div', { class: 'alert info', id: 'estimate-summary' }, h('b', null, `${d.label}: ${money(d.total_food_expenditure_pkr)} ÷ ${d.students_using_mess} students = ${money(d.estimated_per_student_pkr)} per participating student. `), 'Students without verified meals are not part of the shared cost. Estimates change if the expenditure is corrected; invoiced months show the invoice.')
-        : h('div', { class: 'alert warn', id: 'estimate-summary' }, h('b', null, `${d.label}: estimates are not available yet. `), d.expense_entries ? 'No student has a verified meal entry this month.' : 'The Mess Office has not recorded this month\'s food expenditure.');
+      const calc = d.estimate_basis === 'actual'
+        ? h('div', { class: 'alert info', id: 'estimate-summary' }, h('b', null, `${d.label}: ${money(d.total_food_expenditure_pkr)} ÷ ${d.student_days_total} student-days = ${money(d.cost_per_day_pkr)} per day in. `), 'Each student pays for the days they ate in the mess.')
+        : d.estimate_basis === 'previous'
+          ? h('div', { class: 'alert warn', id: 'estimate-summary' }, h('b', null, `${d.label}: food expenditure not recorded yet. `), `Estimates use ${d.basis_month}'s cost of ${money(d.cost_per_day_pkr)} per day in until it is.`)
+          : h('div', { class: 'alert warn', id: 'estimate-summary' }, h('b', null, `${d.label}: estimates are not available yet. `), d.expense_entries ? 'No student has a verified meal this month.' : 'No food expenditure has been recorded yet.');
       put(head, calc, h('div', { class: 'row', style: 'margin:8px 0;gap:8px;flex-wrap:wrap' }, Object.entries(d.counts).filter(([, n]) => n).map(([k, n]) => badge(`${EST_LABEL[k]}: ${n}`, EST_KIND[k]))));
       drawList();
     } catch (e) { if (mine === seq) put(head, h('div', { class: 'alert warn' }, e.message)); }

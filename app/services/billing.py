@@ -171,27 +171,62 @@ def _outstanding_total(cur, user_id: str) -> float:
     return round(sum(max(0.0, _invoice(cur, r["invoice_id"])["balance_pkr"]) for r in cur.fetchall()), 2)
 
 
-ESTIMATE_DISCLAIMER = ("This is an estimated mess bill calculated using the total food expenditure divided by the number of students using the mess. "
+ESTIMATE_DISCLAIMER = ("This is an estimated mess bill: the month's total food expenditure shared among students in proportion to the days each ate in the mess. "
                        "Your actual monthly bill may differ. This estimate is provided only to help you understand and plan your expected expenses.")
 
 
+def _month_usage(cur, ms: datetime.date) -> tuple[int, int]:
+    """(distinct students, student-days) with verified meals in the month. A student-day = one student eating at least once that day."""
+    cur.execute("""SELECT COUNT(DISTINCT user_id) AS users, COUNT(DISTINCT (user_id, meal_date)) AS days FROM mess_ledger
+                   WHERE status='consumed' AND meal_date BETWEEN %s AND %s""", (ms, _month_end(ms)))
+    r = cur.fetchone()
+    return r["users"], r["days"]
+
+
 def _cost_share(cur, ms: datetime.date) -> dict:
-    """Shared-cost figures for ONE billing period: total food expenditure and the number of DISTINCT students with verified meals in that same period."""
+    """Days-based shared cost for ONE billing month (owner decision 2026-12-12):
+    share = total food expenditure x the student's days in / all students' days in.
+    Without this month's expenditure, the estimate uses the cost per student-day of the most recent earlier month with recorded
+    expenditure (`basis='previous'`). Invoices only ever use the month's own expenditure."""
     cur.execute("SELECT COALESCE(SUM(amount_pkr),0) AS total, COUNT(*) AS lines, MAX(recorded_at) AS updated_at FROM mess_expenses WHERE period=%s AND status='active'", (ms,))
     e = cur.fetchone()
-    cur.execute("""SELECT COUNT(DISTINCT user_id) AS n FROM mess_ledger WHERE status='consumed' AND meal_date BETWEEN %s AND %s""", (ms, _month_end(ms)))
-    users = cur.fetchone()["n"]
+    users, sdays = _month_usage(cur, ms)
     total = _d(e["total"])
-    share = (total / users).quantize(Q) if (e["lines"] and users) else None
-    return {"total_expenditure": total, "expense_entries": e["lines"], "students_using": users, "per_student": share, "updated_at": e["updated_at"]}
+    out = {"total_expenditure": total, "expense_entries": e["lines"], "students_using": users, "student_days": sdays, "updated_at": e["updated_at"],
+           "per_day": (total / sdays) if (e["lines"] and sdays) else None, "basis": None, "basis_month": None, "rate": None}
+    if e["lines"]:
+        if sdays:
+            out.update(basis="actual", basis_month=ms.strftime("%Y-%m"), rate=out["per_day"])
+        return out
+    cur.execute("SELECT period, SUM(amount_pkr) AS total FROM mess_expenses WHERE status='active' AND period < %s GROUP BY period ORDER BY period DESC LIMIT 12", (ms,))
+    for r in cur.fetchall():
+        _, d = _month_usage(cur, r["period"])
+        if d:
+            out.update(basis="previous", basis_month=r["period"].strftime("%Y-%m"), rate=_d(r["total"]) / d)
+            break
+    return out
+
+
+def _share(cost: dict, days: int) -> Decimal | None:
+    if not days or cost["rate"] is None:
+        return None
+    if cost["basis"] == "actual":                     # exact proportional split of the month's own expenditure
+        return (cost["total_expenditure"] * days / cost["student_days"]).quantize(Q)
+    return (cost["rate"] * days).quantize(Q)
+
+
+def _cost_fields(cost: dict) -> dict:
+    return {"total_food_expenditure_pkr": float(cost["total_expenditure"]) if cost["expense_entries"] else None, "expense_entries": cost["expense_entries"],
+            "students_using_mess": cost["students_using"], "student_days_total": cost["student_days"],
+            "cost_per_day_pkr": float(cost["rate"].quantize(Q)) if cost["rate"] is not None else None,
+            "estimate_basis": cost["basis"], "basis_month": cost["basis_month"], "expenditure_updated_at": cost["updated_at"]}
 
 
 def month_cost_summary(actor: Actor, month: str | None = None) -> dict:
     ms = month_start(month)
     with db.tx() as cur:
         c = _cost_share(cur, ms)
-    return {"month": ms.strftime("%Y-%m"), "total_food_expenditure_pkr": float(c["total_expenditure"]), "students_using_mess": c["students_using"],
-            "estimated_per_student_pkr": float(c["per_student"]) if c["per_student"] is not None else None, "expense_entries": c["expense_entries"], "expenditure_updated_at": c["updated_at"], "disclaimer": ESTIMATE_DISCLAIMER}
+    return {"month": ms.strftime("%Y-%m"), **_cost_fields(c), "total_food_expenditure_pkr": float(c["total_expenditure"]), "disclaimer": ESTIMATE_DISCLAIMER}
 
 
 ESTIMATE_STATES = ("estimated", "not_participating", "unavailable", "finalized")
@@ -199,25 +234,24 @@ ESTIMATE_STATES = ("estimated", "not_participating", "unavailable", "finalized")
 
 def _estimate_state(days: int, cost: dict, inv: dict | None) -> tuple[str, float | None]:
     """The ONE rule for a student's monthly figure, shared by the student view and the Mess Office listing.
-    finalized: the month is invoiced -> invoice total. not_participating: no verified meals -> not part of the shared cost
-    (nothing to pay; None while the expenditure is unknown). unavailable: has meals but the month's expenditure is not
-    recorded. estimated: total food expenditure / distinct students with verified meals."""
+    finalized: invoiced -> invoice total. not_participating: no verified meals -> nothing to pay (0). estimated: days-based share
+    (this month's expenditure, or the previous month's cost per day while this month's is not recorded). unavailable: no
+    expenditure has ever been recorded, so there is no basis."""
     if inv:
         return "finalized", inv["total_pkr"]
     if days == 0:
-        return "not_participating", (0.0 if cost["per_student"] is not None else None)
-    if cost["per_student"] is None:
-        return "unavailable", None
-    return "estimated", float(cost["per_student"])
+        return "not_participating", 0.0
+    share = _share(cost, days)
+    return ("unavailable", None) if share is None else ("estimated", float(share))
 
 
 def estimate_bill(actor: Actor, student_id: str | None = None, month: str | None = None) -> dict:
-    """ESTIMATE for a month = total food expenditure / distinct students who used the mess in that same month (both from live data),
-    or, when the month has already been invoiced, the finalized invoice. An estimate is never a liability and never a bill."""
+    """ESTIMATE for a month (days-based share, see _cost_share), or the finalized invoice once the month is invoiced.
+    An estimate is never a liability and never a bill."""
     sid = actor.resolve_student(student_id, "mess")
     ms = month_start(month)
     with db.tx() as cur:
-        mode, hist = settings.get(cur, "mess_billing_mode"), _rate_history(cur)
+        mode = settings.get(cur, "mess_billing_mode")
         inv = _invoice(cur, user_id=sid, ms=ms)
         prev = _invoice(cur, user_id=sid, ms=(ms - datetime.timedelta(days=1)).replace(day=1))
         rows = _consumption(cur, sid, ms)
@@ -226,28 +260,25 @@ def estimate_bill(actor: Actor, student_id: str | None = None, month: str | None
         cost = _cost_share(cur, ms)
         out = {"student_id": sid, "month": ms.strftime("%Y-%m"), "billing_period": {"month": ms.strftime("%Y-%m"), "start": str(ms), "end": str(_month_end(ms))},
                "billing_mode": mode, "days_consumed": days, "meals": counts, "outstanding_total_pkr": _outstanding_total(cur, sid), "disclaimer": ESTIMATE_DISCLAIMER,
-               "total_food_expenditure_pkr": float(cost["total_expenditure"]), "students_using_mess": cost["students_using"], "estimated_per_student_pkr": float(cost["per_student"]) if cost["per_student"] is not None else None,
-               "expense_entries": cost["expense_entries"], "expenditure_updated_at": cost["updated_at"], "lines": [],
+               **_cost_fields(cost), "lines": [],
                "previous_invoice": ({k: prev[k] for k in ("invoice_no", "billing_month_label", "total_pkr", "balance_pkr", "status", "due_date")} if prev else None)}
         state, amount = _estimate_state(days, cost, inv)
-        out.update(status=state, participating=days > 0, meals_total=len(rows))
+        out.update(status=state, participating=days > 0, meals_total=len(rows), amount_pkr=amount)
         if inv:
-            out.update(kind="finalized", amount_pkr=amount, invoice=inv, lines=inv["lines"],
+            out.update(kind="finalized", invoice=inv, lines=inv["lines"],
                        explanation=f"Finalized invoice {inv['invoice_no']} for {out['month']}: PKR {inv['total_pkr']:.2f} (balance PKR {inv['balance_pkr']:.2f}, {inv['status']}). This is the confirmed amount; estimates no longer apply to this month.")
             return out
         out.update(kind="estimate", invoice=None)
-        if cost["per_student"] is None:
-            out["amount_pkr"] = None
-            out["explanation"] = ("The estimate cannot be calculated yet because " + ("the Mess Office has not entered the food expenditure for this period." if not cost["expense_entries"] else "no student has used the mess in this period.")
-                                  + " Estimate = total food expenditure / students using the mess.")
-            return out
-        per = float(cost["per_student"])
-        out["amount_pkr"] = amount
-        out["lines"] = [{"label": "Total food expenditure", "amount_pkr": float(cost["total_expenditure"])}, {"label": "Students using the mess", "count": cost["students_using"]},
-                        {"label": "Share per student", "amount_pkr": per}]
-        calc = f"PKR {float(cost['total_expenditure']):,.2f} / {cost['students_using']} students = PKR {per:,.2f}"
-        out["explanation"] = (f"ESTIMATE (not an invoice) for {out['month']}: {calc}. " + ("You have eaten on %d day(s) this period. " % days if days else "You have no verified meals in this period yet, so your estimate is PKR 0.00. ")
-                              + "Your actual monthly bill may differ.")
+        if state == "not_participating":
+            out["explanation"] = f"You have no verified meals in {out['month']}, so you have nothing to pay for this month."
+        elif state == "unavailable":
+            out["explanation"] = "The estimate cannot be calculated yet because the Mess Office has not recorded any food expenditure."
+        else:
+            rate = out["cost_per_day_pkr"]
+            basis = "this month's food expenditure" if cost["basis"] == "actual" else f"the cost per day in {cost['basis_month']} (this month's expenditure is not recorded yet)"
+            out["lines"] = [{"label": "Your days in", "count": days}, {"label": "Cost per student-day", "rate_pkr": rate}, {"label": "Estimated bill", "amount_pkr": amount}]
+            out["explanation"] = (f"ESTIMATE (not an invoice) for {out['month']}: {days} day(s) in x PKR {rate:,.2f} per day = PKR {amount:,.2f}, based on {basis}. "
+                                  "Your actual monthly bill may differ.")
         return out
 
 
@@ -287,10 +318,8 @@ def estimates_overview(actor: Actor, month: str | None = None) -> dict:
                      "days_consumed": r["days_consumed"], "meals_total": r["meals_total"],
                      "meals": {"breakfast": r["breakfast"], "lunch": r["lunch"], "dinner": r["dinner"]},
                      "status": state, "amount_pkr": amount, "invoice_no": inv["invoice_no"] if inv else None})
-    return {"month": ms.strftime("%Y-%m"), "label": ms.strftime("%B %Y"),
-            "total_food_expenditure_pkr": float(cost["total_expenditure"]) if cost["expense_entries"] else None, "expense_entries": cost["expense_entries"],
-            "students_using_mess": cost["students_using"], "estimated_per_student_pkr": float(cost["per_student"]) if cost["per_student"] is not None else None,
-            "expenditure_updated_at": cost["updated_at"], "counts": counts, "students": rows, "disclaimer": ESTIMATE_DISCLAIMER}
+    return {"month": ms.strftime("%Y-%m"), "label": ms.strftime("%B %Y"), **_cost_fields(cost),
+            "counts": counts, "students": rows, "disclaimer": ESTIMATE_DISCLAIMER}
 
 
 # ── Invoices ────────────────────────────────────────────────
@@ -305,11 +334,12 @@ def _priced(cur, user_id: str, ms: datetime.date, mode, hist) -> dict:
     if days == 0:
         return {"days_count": 0, "meals": counts, "lines": [], "amount_pkr": Decimal(0), "missing_rates": []}
     c = _cost_share(cur, ms)
-    if c["per_student"] is None:
+    if c["basis"] != "actual":                         # invoices use the month's own recorded expenditure, never an earlier month's
         return {"days_count": days, "meals": counts, "lines": [], "amount_pkr": None, "missing_rates": ["food_expenditure"]}
-    return {"days_count": days, "meals": counts, "amount_pkr": c["per_student"], "missing_rates": [],
-            "lines": [{"label": "Share of total food expenditure", "count": c["students_using"], "rate_pkr": float(c["per_student"]), "amount_pkr": float(c["per_student"]),
-                       "total_food_expenditure_pkr": float(c["total_expenditure"]), "students_using_mess": c["students_using"]}]}
+    share = _share(c, days)
+    return {"days_count": days, "meals": counts, "amount_pkr": share, "missing_rates": [],
+            "lines": [{"label": "Share of food expenditure by days in", "count": days, "rate_pkr": float(c["per_day"].quantize(Q)), "amount_pkr": float(share),
+                       "total_food_expenditure_pkr": float(c["total_expenditure"]), "student_days_total": c["student_days"], "students_using_mess": c["students_using"]}]}
 
 
 def _generate_one(cur, actor, user_id: str, ms: datetime.date, mode, hist, due_days: int) -> dict | None:
@@ -919,7 +949,7 @@ def monthly_overview(actor: Actor, months: int = 12) -> list[dict]:
             cur.execute("SELECT COUNT(*) AS n FROM mess_invoices WHERE billing_month=%s", (ms,))
             invoiced = cur.fetchone()["n"]
             out.append({"month": ms.strftime("%Y-%m"), "label": ms.strftime("%B %Y"), "total_food_expenditure_pkr": float(c["total_expenditure"]) if rec else None, "students_using_mess": c["students_using"],
-                        "estimated_per_student_pkr": float(c["per_student"]) if c["per_student"] is not None else None, "recorded": bool(rec),
+                        "student_days_total": c["student_days"], "cost_per_day_pkr": float(c["per_day"].quantize(Q)) if c["per_day"] is not None else None, "recorded": bool(rec),
                         "status": "finalized" if invoiced else ("recorded" if rec else "not recorded"), "invoices": invoiced, "recorded_by": rec and rec["recorded_by_name"], "recorded_at": rec and rec["recorded_at"],
                         "revisions": rec["revisions"] if rec else 0, "description": rec and rec["description"], "correction_reason": rec and rec["correction_reason"]})
     return out

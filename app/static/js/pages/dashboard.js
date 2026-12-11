@@ -28,13 +28,13 @@ export async function render(root, { user }) {
   root.append(h('div', { class: 'card flat' }, h('b', null, 'Tip: '), 'press the ✦ button to ask the assistant to do any of this for you — it uses the same rules as these pages.'));
 }
 
-// Estimated vs finalized: an estimate is a projection (shared food cost / students using the mess); a finalized invoice is the confirmed, payable amount.
+// Estimated vs finalized: an estimate is a projection (food cost shared by days in); a finalized invoice is the confirmed, payable amount.
 function messBillCard(b) {
   const fin = b.kind === 'finalized' && b.invoice;
   const status = fin ? b.invoice.status : null;
   const sub = fin
     ? h('div', { class: 's' }, badge(status, { unpaid: 'warn', partial: 'info', paid: 'ok' }[status]), ` · balance ${money(b.invoice.balance_pkr)}${b.invoice.due_date ? ' · due ' + fmtDate(b.invoice.due_date) : ''}`)
-    : h('div', { class: 's' }, badge('estimate', 'info'), b.amount_pkr == null ? ' not available yet' : b.status === 'not_participating' ? ' · no verified meals' : ` · ${b.meals_total ?? b.days_consumed} verified meal(s)`);
+    : h('div', { class: 's' }, badge('estimate', 'info'), b.amount_pkr == null ? ' not available yet' : b.status === 'not_participating' ? ' · no verified meals' : ` · ${b.days_consumed} day(s) in`);
   return h('div', { class: 'card stat', id: 'mess-bill-card' }, h('div', { class: 'l' }, fin ? `Mess invoice · ${b.month}` : `Estimated mess bill · ${b.month}`),
     h('div', { class: 'v' }, b.amount_pkr == null ? '—' : b.status === 'not_participating' ? 'No charge' : money(b.amount_pkr)), sub,
     h('div', { class: 's', style: 'margin-top:6px' }, h('a', { href: '#/mess' }, 'View more →')));

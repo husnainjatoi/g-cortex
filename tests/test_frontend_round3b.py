@@ -74,7 +74,7 @@ def test_admin_food_expenditure_interface(server, mode, actors):
     run(server, "mess@giki.edu.pk", mode, "admin_mess", {"month": today.strftime("%Y-%m"), "label": today.strftime("%B %Y"), "users": 3, "per_student": "1,000,000"})
     rows = db.query("SELECT status, amount_pkr, recorded_by, correction_reason FROM mess_expenses ORDER BY expense_id")
     assert [(r["status"], float(r["amount_pkr"])) for r in rows] == [("superseded", 3_000_000.0), ("active", 3_600_000.0)] and rows[1]["recorded_by"] == "ADMMESS"
-    assert billing.month_cost_summary(actors["mess"], today.strftime("%Y-%m"))["estimated_per_student_pkr"] == 1_200_000.0
+    assert billing.month_cost_summary(actors["mess"], today.strftime("%Y-%m"))["cost_per_day_pkr"] == 1_200_000.0          # 3 student-days
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -90,7 +90,8 @@ def test_student_mess_page_estimate_invoices_deposit_and_attendance(server, mode
         eat("2024405", today - datetime.timedelta(days=2), m)
     inv = billing.my_invoices(actors["s1"])[0]
     empty = (today.replace(day=1) - datetime.timedelta(days=130)).strftime("%Y-%m")
-    run(server, "u2024405@giki.edu.pk", mode, "student_mess", {"disclaimer": billing.ESTIMATE_DISCLAIMER, "estimate": "1,000", "invoice_no": inv["invoice_no"], "empty_month": empty})
+    est = billing.estimate_bill(actors["s1"])["amount_pkr"]                                    # days-based share computed by the backend
+    run(server, "u2024405@giki.edu.pk", mode, "student_mess", {"disclaimer": billing.ESTIMATE_DISCLAIMER, "estimate": f"{est:,.0f}", "invoice_no": inv["invoice_no"], "empty_month": empty})
 
 
 @pytest.fixture

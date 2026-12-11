@@ -40,25 +40,27 @@ def test_mess_out_creates_no_financial_records(actors, at):
     assert db.query_one("SELECT est_rebate_pkr FROM mess_out_requests")["est_rebate_pkr"] is None
 
 
-DISCLAIMER = ("This is an estimated mess bill calculated using the total food expenditure divided by the number of students using the mess. "
+DISCLAIMER = ("This is an estimated mess bill: the month's total food expenditure shared among students in proportion to the days each ate in the mess. "
               "Your actual monthly bill may differ. This estimate is provided only to help you understand and plan your expected expenses.")
 
 
-def test_estimate_is_total_food_expenditure_divided_by_students_using_the_mess(actors, at):
+def test_estimate_shares_the_months_expenditure_by_days_in(actors, at):
+    """Owner decision 2026-12-12: share = month's food expenditure x your days in / all students' days in."""
     adm = actors["mess"]
     billing.add_expense(adm, "2026-11", 3_000_000, "total November food expenditure")
     billing.add_expense(adm, "2026-10", 9_999_999, "previous month - must not leak into November")
     for uid in ("2024405", "2024668", "2024662"):
         eat(uid, NOV.replace(day=2), "lunch")
-    eat("2024405", NOV.replace(day=2), "dinner"); eat("2024405", NOV.replace(day=3), "lunch")          # extra meals of the same student: still ONE student
+    eat("2024405", NOV.replace(day=2), "dinner"); eat("2024405", NOV.replace(day=3), "lunch")          # s1: two days in (two meals on day 2 = one day)
     est = billing.estimate_bill(actors["s1"])
-    assert est["kind"] == "estimate" and est["billing_period"]["month"] == "2026-11"
-    assert est["total_food_expenditure_pkr"] == 3_000_000 and est["students_using_mess"] == 3
-    assert est["estimated_per_student_pkr"] == 1_000_000.0 and est["amount_pkr"] == 1_000_000.0
-    assert est["disclaimer"] == DISCLAIMER and "ESTIMATE (not an invoice)" in est["explanation"] and "3,000,000.00 / 3 students" in est["explanation"]
+    assert est["kind"] == "estimate" and est["billing_period"]["month"] == "2026-11" and est["estimate_basis"] == "actual"
+    assert est["total_food_expenditure_pkr"] == 3_000_000 and est["students_using_mess"] == 3 and est["student_days_total"] == 4
+    assert est["cost_per_day_pkr"] == 750_000.0 and est["days_consumed"] == 2 and est["amount_pkr"] == 1_500_000.0
+    assert est["disclaimer"] == DISCLAIMER and "ESTIMATE (not an invoice)" in est["explanation"] and "2 day(s) in x PKR 750,000.00 per day = PKR 1,500,000.00" in est["explanation"]
     assert est["invoice"] is None
-    assert billing.estimate_bill(actors["s2"])["amount_pkr"] == 1_000_000.0                                # same shared figure for every mess user
-    assert billing.month_cost_summary(actors["s1"], "2026-10")["students_using_mess"] == 0              # October has its own denominator
+    others = [billing.estimate_bill(actors[k])["amount_pkr"] for k in ("s2", "s3")]
+    assert others == [750_000.0, 750_000.0] and est["amount_pkr"] + sum(others) == 3_000_000                 # shares add up to the expenditure
+    assert billing.month_cost_summary(actors["s1"], "2026-10")["student_days_total"] == 0               # October has its own days
 
 
 def test_the_spec_example_3_million_over_1000_students():
@@ -71,20 +73,60 @@ def test_denominator_counts_distinct_verified_users_not_registered_students(acto
     assert billing.estimate_bill(actors["s1"])["students_using_mess"] == 0                                # three registered students, nobody ate
     eat("2024405", NOV.replace(day=2), "lunch"); eat("2024405", NOV.replace(day=2), "lunch")              # duplicate row cannot add a second student or meal
     est = billing.estimate_bill(actors["s1"])
-    assert est["students_using_mess"] == 1 and est["meals"]["lunch"] == 1 and est["amount_pkr"] == 900.0
+    assert est["students_using_mess"] == 1 and est["student_days_total"] == 1 and est["meals"]["lunch"] == 1 and est["amount_pkr"] == 900.0
     assert billing.estimate_bill(actors["s3"])["amount_pkr"] == 0.0                                       # a student who never ate this month has nothing to pay
 
 
-def test_estimate_unavailable_until_expenditure_is_entered(actors, at):
+def test_estimate_unavailable_until_any_expenditure_is_entered(actors, at):
     eat("2024405", NOV.replace(day=2), "lunch")
     est = billing.estimate_bill(actors["s1"])
-    assert est["amount_pkr"] is None and "has not entered the food expenditure" in est["explanation"] and est["disclaimer"] == DISCLAIMER
+    assert est["amount_pkr"] is None and est["status"] == "unavailable" and "has not recorded any food expenditure" in est["explanation"] and est["disclaimer"] == DISCLAIMER
     with pytest.raises(Forbidden):
         billing.add_expense(actors["s1"], "2026-11", 100, "x")
     with pytest.raises(Forbidden):
         billing.add_expense(actors["acad"], "2026-11", 100, "x")
     with pytest.raises(ValidationFailed):
         billing.add_expense(actors["mess"], "2026-11", 0, "x")
+
+
+def test_without_this_months_expenditure_the_latest_cost_per_day_is_used(actors, at):
+    billing.add_expense(actors["mess"], "2026-09", 99_999, "older month, must not be used")
+    eat("2024662", datetime.date(2026, 9, 3), "lunch")
+    billing.add_expense(actors["mess"], "2026-10", 60_000, "october")
+    for d in (1, 2, 3):
+        eat("2024405", datetime.date(2026, 10, d), "lunch")
+    eat("2024668", datetime.date(2026, 10, 1), "dinner")                                               # October: 4 student-days -> 15,000 per day
+    for d in (2, 3):
+        eat("2024405", NOV.replace(day=d), "lunch")
+    est = billing.estimate_bill(actors["s1"])                                                          # November expenditure not recorded yet
+    assert (est["status"], est["estimate_basis"], est["basis_month"], est["cost_per_day_pkr"], est["amount_pkr"]) == ("estimated", "previous", "2026-10", 15_000.0, 30_000.0)
+    assert "based on the cost per day in 2026-10" in est["explanation"]
+    assert billing.estimate_bill(actors["s3"])["amount_pkr"] == 0.0                                    # no days in: nothing to pay
+    settings.update(actors["mess"], "mess_billing_mode", "shared_cost")
+    at(2026, 12, 2)
+    with pytest.raises(RuleViolation) as e:                                                            # invoices never use another month's cost
+        billing.generate_monthly_invoices(actors["mess"], "2026-11")
+    assert e.value.code == "expenses_missing"
+    billing.add_expense(actors["mess"], "2026-11", 10_000, "november")                                 # recorded: the month's own figure applies
+    est = billing.estimate_bill(actors["s1"], month="2026-11")
+    assert (est["estimate_basis"], est["amount_pkr"]) == ("actual", 10_000.0)
+
+
+def test_shared_cost_invoice_charges_by_days_in(actors, at):
+    settings.update(actors["mess"], "mess_billing_mode", "shared_cost")
+    billing.add_expense(actors["mess"], "2026-11", 1_000, "food")
+    for d in (2, 3, 4):
+        eat("2024405", NOV.replace(day=d), "lunch")
+    eat("2024668", NOV.replace(day=2), "lunch")
+    eat("2024662", NOV.replace(day=2), "lunch")                                                        # 5 student-days -> 200 per day
+    live = {k: billing.estimate_bill(actors[k], month="2026-11")["amount_pkr"] for k in ("s1", "s2", "s3")}
+    assert live == {"s1": 600.0, "s2": 200.0, "s3": 200.0}
+    at(2026, 12, 2)
+    billing.generate_monthly_invoices(actors["mess"], "2026-11")
+    totals = {k: billing.my_invoices(actors[k])[0]["total_pkr"] for k in ("s1", "s2", "s3")}
+    assert totals == live and sum(totals.values()) == 1_000                                            # invoice = estimate, shares add up
+    line = billing.my_invoices(actors["s1"])[0]["lines"][0]
+    assert line["count"] == 3 and line["rate_pkr"] == 200.0 and line["student_days_total"] == 5
 
 
 def test_shared_cost_invoice_matches_the_formula_and_is_final(actors, at):
@@ -97,7 +139,7 @@ def test_shared_cost_invoice_matches_the_formula_and_is_final(actors, at):
     r = billing.generate_monthly_invoices(actors["mess"], "2026-11")
     assert r["created"] == 2 and billing.my_invoices(actors["s3"]) == []
     inv = billing.my_invoices(actors["s1"])[0]
-    assert inv["total_pkr"] == 300.0 and inv["lines"][0]["students_using_mess"] == 2 and inv["lines"][0]["total_food_expenditure_pkr"] == 600.0
+    assert inv["total_pkr"] == 300.0 and inv["lines"][0]["student_days_total"] == 2 and inv["lines"][0]["total_food_expenditure_pkr"] == 600.0
     est = billing.estimate_bill(actors["s1"], month="2026-11")
     assert est["kind"] == "finalized" and est["amount_pkr"] == 300.0 and est["invoice"]["invoice_no"] == inv["invoice_no"]       # estimate and invoice are separate things
     with pytest.raises(RuleViolation) as e:

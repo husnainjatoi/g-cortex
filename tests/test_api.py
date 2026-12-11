@@ -151,7 +151,7 @@ def test_billing_flow_over_http(app):
     assert adm.put(f"/api/mess/admin/expenses/{m}", json={"amount_pkr": 5000, "reason": "supplier invoice corrected"}).status_code == 200
     assert adm.put(f"/api/mess/admin/expenses/{m}", json={"amount_pkr": 4000, "reason": "restore original figure"}).status_code == 200
     ov = {r["month"]: r for r in adm.get("/api/mess/admin/expenses-overview").json()}[m]
-    assert ov["students_using_mess"] == 1 and ov["estimated_per_student_pkr"] == 4000 and ov["revisions"] == 2
+    assert ov["students_using_mess"] == 1 and ov["student_days_total"] == 1 and ov["cost_per_day_pkr"] == 4000 and ov["revisions"] == 2
     bill = stu.get("/api/mess/me/bill").json()
     assert bill["kind"] == "estimate" and bill["amount_pkr"] == 4000 and bill["students_using_mess"] == 1 and bill["days_consumed"] == 1
     assert "estimated mess bill" in bill["disclaimer"]

@@ -81,14 +81,14 @@ if (scenario === 'qr') {
 }
 
 if (scenario === 'bill') {
-  // Python seeded this month: expenditure PKR 90,000; 2024405 has 3 verified meals, 2024668 has 1, 2024662 none -> PKR 45,000 each participant.
+  // Python seeded this month: expenditure PKR 90,000; 2024405: 3 meals on 2 days, 2024668: 1 day, 2024662: none -> 3 student-days, PKR 30,000 per day.
   await stu.evaluate(() => { location.hash = '#/mess'; });
   await stu.waitForSelector('#bill-amount', { timeout: 15000 }); await sleep(400);
-  const s = await stu.evaluate(() => ({ amount: document.querySelector('#bill-amount').innerText, card: document.querySelector('#bill-card').innerText, status: document.querySelector('#bill-card').dataset.status, att: document.querySelector('#bill-attendance').innerText, page: document.querySelector('.content').innerText }));
-  check('student_amount', s.amount.replace(/\s/g, '').includes('45,000') && s.status === 'estimated', s);
+  const s = await stu.evaluate(() => ({ basis: document.querySelector('#bill-basis').innerText, amount: document.querySelector('#bill-amount').innerText, card: document.querySelector('#bill-card').innerText, status: document.querySelector('#bill-card').dataset.status, att: document.querySelector('#bill-attendance').innerText, page: document.querySelector('.content').innerText }));
+  check('student_amount', s.amount.replace(/\s/g, '').includes('60,000') && s.status === 'estimated', s);
   check('student_month', /Your estimated bill · \d{4}-\d{2}/i.test(s.card), s.card);
-  check('student_attendance', /Your verified meals\s*3\s*on 2 day\(s\)/i.test(s.att), s.att);
-  check('student_formula', /90,000 ÷ 2 students = PKR\s*45,000/.test(s.page) && /security deposit is separate/.test(s.page), s.page.slice(0, 900));
+  check('student_attendance', /Your days in\s*2/i.test(s.att) && /0 breakfast · 2 lunch · 1 dinner/.test(s.att), s.att);
+  check('student_formula', /2 day\(s\) × PKR\s*30,000\/day/.test(s.basis) && !/How this is calculated/.test(s.page), [s.basis, s.page.slice(0, 600)]);
   check('student_clean', !TECH.test(s.page), s.page.slice(0, 400));
   check('overflow_student', !(await overflow(stu)));
   await shot(stu, 'bill_student');
@@ -106,16 +106,16 @@ if (scenario === 'bill') {
   await adm.waitForSelector('#estimate-summary', { timeout: 15000 }); await sleep(400);
   const rowText = () => adm.evaluate(() => [...document.querySelectorAll('.content tbody tr')].map(tr => tr.innerText.replace(/\s+/g, ' ')));
   const sum = await adm.evaluate(() => document.querySelector('#estimate-summary').innerText);
-  check('admin_summary', /90,000 ÷ 2 students = PKR\s*45,000 per participating student/.test(sum), sum);
+  check('admin_summary', /90,000 ÷ 3 student-days = PKR\s*30,000 per day in/.test(sum), sum);
   let rows = await rowText();
   const r405 = rows.find(t => t.includes('2024405')) || ''; const r662 = rows.find(t => t.includes('2024662')) || '';
-  check('admin_row_participant', /3 \(B 0 · L 2 · D 1\)/.test(r405) && /45,000/.test(r405) && /estimated/.test(r405), r405);
+  check('admin_row_participant', /3 \(B 0 · L 2 · D 1\)/.test(r405) && /60,000/.test(r405) && /estimated/.test(r405), r405);
   check('admin_row_non_participant', /no charge/.test(r662) && /no verified meals/.test(r662), r662);
   check('student_admin_agree', r405.replace(/\s/g, '').includes(s.amount.replace(/\s/g, '')), [r405, s.amount]);
   await adm.evaluate(() => { const x = document.querySelector('select[aria-label="Filter by status"]'); x.value = 'estimated'; x.dispatchEvent(new Event('change', { bubbles: true })); }); await sleep(200);
   rows = await rowText();
   check('admin_filter', rows.length === 2 && rows.every(t => /estimated/.test(t)), rows);
-  await adm.evaluate(() => { const x = document.querySelector('select[aria-label="Sort students"]'); x.value = 'meals'; x.dispatchEvent(new Event('change', { bubbles: true })); }); await sleep(200);
+  await adm.evaluate(() => { const x = document.querySelector('select[aria-label="Sort students"]'); x.value = 'days'; x.dispatchEvent(new Event('change', { bubbles: true })); }); await sleep(200);
   rows = await rowText();
   check('admin_sort_meals', /2024405/.test(rows[0] || ''), rows);
   await adm.evaluate(() => { const x = document.querySelector('select[aria-label="Filter by status"]'); x.value = ''; x.dispatchEvent(new Event('change', { bubbles: true })); });

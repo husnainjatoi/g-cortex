@@ -100,13 +100,12 @@ if (scenario === 'student_mess') {
   await go('#/mess');
   const dis = await text('#estimate-disclaimer');
   check('disclaimer_exact', dis.includes(X.disclaimer), dis);
-  check('says_estimate_not_invoice', /ESTIMATE/.test(dis) && /not an invoice/i.test(dis));
+  check('says_estimate_not_invoice', /estimate/i.test(dis) && /not an invoice/i.test(dis));
   check('estimate_amount', (await text('#bill-amount')).includes(X.estimate), await text('#bill-amount'));
   const body = await text('.content');
-  check('calculation_visible', body.includes('3,000') && /÷/.test(body) && /distinct/.test(body));
-  check('deposit_separate_note', /security deposit is separate/i.test(body));
+  check('calculation_visible', /\d+ day\(s\) × PKR\s*[\d,]+\/day/.test(await text('#bill-basis')) && !/How this is calculated/.test(body), await text('#bill-basis'));   // days in × cost per day, no long explanation
   await setVal('.content input[type=month]', X.empty_month); await clickText('.content button', 'Show this month'); await sleep(900);
-  check('no_number_invented', /Not available yet/.test(await text('#bill-amount')) && /not recorded|Not available/.test(await text('.content')), await text('.content'));
+  check('no_number_invented', /^(No charge|Not available yet)$/.test((await text('#bill-amount')).trim()), await text('.content'));   // no days in that month: never a made-up amount
   await clickText('.tabs button', 'Invoices & payments');
   const inv = await text('.content');
   check('invoice_number_shown', inv.includes(X.invoice_no), X.invoice_no);
@@ -117,6 +116,7 @@ if (scenario === 'student_mess') {
   await clickText('.tabs button', 'Security deposit');
   const dep = await text('.content');
   check('deposit_15000', /15,000/.test(dep) && /paid/i.test(dep) && /refundable balance/i.test(dep), dep.slice(0, 900));
+  check('deposit_separate_note', /not prepaid credit|never (deducted|used)/i.test(dep), dep.slice(0, 900));
   await clickText('.tabs button', 'Meal attendance');
   check('attendance_rows', (await p.evaluate(() => document.querySelectorAll('.content tbody tr').length)) >= 3 && /lunch/.test(await text('.content')));
 }
