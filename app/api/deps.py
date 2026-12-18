@@ -50,8 +50,15 @@ async def csrf_guard(request: Request, call_next):
     """Defence in depth on top of SameSite=Strict cookies: reject cross-origin state-changing requests."""
     if request.method not in ("GET", "HEAD", "OPTIONS"):
         origin = request.headers.get("origin")
-        if origin and origin.split("://", 1)[-1] != request.headers.get("host"):
-            return JSONResponse(status_code=403, content={"detail": "Cross-origin request blocked.", "code": "csrf"})
+        if origin:
+            origin_host = origin.split("://", 1)[-1]
+            allowed_hosts = {
+                h.split(",")[0].strip()
+                for h in (request.headers.get("host"), request.headers.get("x-forwarded-host"))
+                if h
+            }
+            if origin_host not in allowed_hosts:
+                return JSONResponse(status_code=403, content={"detail": "Cross-origin request blocked.", "code": "csrf"})
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")

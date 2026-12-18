@@ -55,9 +55,16 @@ def _record_failure(ip: str) -> None:
         _attempts[ip].append(time.monotonic())
 
 
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
 @router.post("/login")
 def login(body: LoginBody, request: Request, response: Response):
-    ip = request.client.host if request.client else "unknown"
+    ip = _client_ip(request)
     _check_rate_limit(ip)
     try:
         token, actor, must_change = auth.login(body.email, body.password, request.headers.get("user-agent", ""))

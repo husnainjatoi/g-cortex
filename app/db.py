@@ -5,7 +5,7 @@ import psycopg2
 import psycopg2.extras
 from psycopg2.pool import ThreadedConnectionPool
 
-from app.config import database_url
+from app.config import DB_POOL_MAX, database_url
 
 _pool: ThreadedConnectionPool | None = None
 
@@ -13,7 +13,7 @@ _pool: ThreadedConnectionPool | None = None
 def _get_pool() -> ThreadedConnectionPool:
     global _pool
     if _pool is None:
-        _pool = ThreadedConnectionPool(1, 20, database_url(), connect_timeout=5)
+        _pool = ThreadedConnectionPool(1, DB_POOL_MAX, database_url(), connect_timeout=10)
     return _pool
 
 
@@ -25,28 +25,55 @@ def reset_pool() -> None:
         _pool = None
 
 
+def _acquire_conn(pool: ThreadedConnectionPool, isolation: str | None = None):
+    """Borrow a live connection from the pool, discarding stale sockets left behind after serverless idle."""
+    for attempt in range(2):
+        conn = pool.getconn()
+        if conn.closed:
+            pool.putconn(conn, close=True)
+            continue
+        try:
+            conn.autocommit = False
+            if isolation:
+                conn.set_session(isolation_level=isolation)
+            return conn
+        except (psycopg2.OperationalError, psycopg2.InterfaceError):
+            pool.putconn(conn, close=True)
+            if attempt == 1:
+                raise
+    return pool.getconn()
+
+
 @contextmanager
 def tx(isolation: str | None = None):
     """Yield a dict cursor inside ONE transaction. Commits on success, rolls back on any exception."""
     pool = _get_pool()
-    conn = pool.getconn()
+    conn = _acquire_conn(pool, isolation)
+    broken = False
     try:
-        conn.autocommit = False
-        if isolation:
-            conn.set_session(isolation_level=isolation)
         cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
         try:
             yield cur
             conn.commit()
+        except (psycopg2.OperationalError, psycopg2.InterfaceError):
+            broken = True
+            if not conn.closed:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+            raise
         except BaseException:
-            conn.rollback()
+            if not conn.closed:
+                conn.rollback()
             raise
         finally:
-            cur.close()
-            if isolation:
+            if not cur.closed:
+                cur.close()
+            if isolation and not broken and not conn.closed:
                 conn.set_session(isolation_level=None)
     finally:
-        pool.putconn(conn)
+        pool.putconn(conn, close=broken or bool(conn.closed))
 
 
 def query(sql: str, params=None) -> list[dict]:

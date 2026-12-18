@@ -11,14 +11,11 @@ import json
 import psycopg2
 from dotenv import load_dotenv
 
-load_dotenv("app/agents/course_management_agent/.env")
-
-DB_URL = os.getenv("DATABASE_URL", "postgresql://postgres:postgres@localhost/gcortex_db")
+from app.config import database_url
 
 
 def seed():
-    url = DB_URL.replace("postgresql+psycopg2://", "postgresql://")
-    conn = psycopg2.connect(url)
+    conn = psycopg2.connect(database_url())
     conn.autocommit = True
     cur = conn.cursor()
 

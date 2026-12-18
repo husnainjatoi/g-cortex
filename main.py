@@ -5,11 +5,12 @@ One backend, two interfaces: the portal (static SPA in app/static) and the AI as
 app/services, authenticated by the same server-side session and authorised by the same RBAC rules.
 """
 import asyncio
+import hmac
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Header, HTTPException
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.responses import FileResponse, JSONResponse
@@ -26,16 +27,21 @@ logger = logging.getLogger("g_cortex.main")
 _STATIC = Path(__file__).resolve().parent / "app" / "static"
 
 
+async def _run_maintenance_once() -> None:
+    """Single maintenance sweep: no-show auto-release, event retries, and idempotent monthly invoicing."""
+    await asyncio.to_thread(sports.auto_release, None)
+    await asyncio.to_thread(events.retry_failed)
+    try:  # idempotent: no-op once last month is invoiced or when rates are not configured yet
+        await asyncio.to_thread(billing.generate_monthly_invoices, None)
+    except ServiceError:
+        pass
+
+
 async def _background_jobs():
     """Periodic maintenance: zero-trust no-show auto-release and retry of failed event handlers."""
     while True:
         try:
-            await asyncio.to_thread(sports.auto_release, None)
-            await asyncio.to_thread(events.retry_failed)
-            try:  # idempotent: no-op once last month is invoiced or when rates are not configured yet
-                await asyncio.to_thread(billing.generate_monthly_invoices, None)
-            except ServiceError:
-                pass
+            await _run_maintenance_once()
         except Exception:
             logger.exception("background job failed")
         await asyncio.sleep(60)
@@ -77,6 +83,15 @@ def health_check():
 @app.get("/api", tags=["Platform"])
 def api_root():
     return {"platform": "G-Cortex Campus Operating System", "docs": "/docs", "portal": "/", "health": "/health"}
+
+
+@app.api_route("/api/cron/maintenance", methods=["GET", "POST"], include_in_schema=False)
+async def cron_maintenance(authorization: str | None = Header(default=None)):
+    expected = f"Bearer {config.CRON_SECRET}" if config.CRON_SECRET else ""
+    if not expected or not authorization or not hmac.compare_digest(authorization, expected):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    await _run_maintenance_once()
+    return {"ok": True}
 
 
 if _STATIC.exists():

@@ -2,4 +2,6 @@
 __pycache__/
 *_credentials.json
 .env
+.env.local
 .adk/
+.vercel/
