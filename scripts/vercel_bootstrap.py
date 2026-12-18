@@ -31,7 +31,8 @@ def main() -> None:
     # Use the direct (non-pooled) URL for DDL migrations and seeding.
     os.environ["DATABASE_URL"] = url
 
-    from app import db, migrate, seed_catalogue, seed_portal
+    from app import config, db, migrate, seed_catalogue, seed_portal
+    from app.services import auth
     from app.services.curriculum import SYSTEM
     import seed_db
 
@@ -50,6 +51,12 @@ def main() -> None:
         print(f"[bootstrap] Initial seed complete: {summary}")
     else:
         print(f"[bootstrap] Database already initialized ({user_count} users); skipping initial seed.")
+
+    # Provision the bootstrap administrator password ONLY if ADMIN01 has no password hash yet.
+    admin = db.query_one("SELECT user_id, password_hash FROM users WHERE user_id = 'ADMIN01'")
+    if admin and not admin["password_hash"] and config.ADMIN_INITIAL_PASSWORD:
+        auth.set_password(None, "ADMIN01", config.ADMIN_INITIAL_PASSWORD, must_change=True)
+        print("[bootstrap] Provisioned initial temporary password for ADMIN01 (must change on first sign-in).")
 
 
 if __name__ == "__main__":

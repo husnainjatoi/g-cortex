@@ -27,19 +27,23 @@ def reset_pool() -> None:
 
 def _acquire_conn(pool: ThreadedConnectionPool, isolation: str | None = None):
     """Borrow a live connection from the pool, discarding stale sockets left behind after serverless idle."""
-    for attempt in range(2):
+    attempts = max(DB_POOL_MAX + 1, 3)
+    for attempt in range(attempts):
         conn = pool.getconn()
         if conn.closed:
             pool.putconn(conn, close=True)
             continue
         try:
             conn.autocommit = False
+            with conn.cursor() as ping_cur:
+                ping_cur.execute("SELECT 1")
+            conn.rollback()
             if isolation:
                 conn.set_session(isolation_level=isolation)
             return conn
         except (psycopg2.OperationalError, psycopg2.InterfaceError):
             pool.putconn(conn, close=True)
-            if attempt == 1:
+            if attempt == attempts - 1:
                 raise
     return pool.getconn()
 
