@@ -22,15 +22,15 @@ export function md(text) {
 const SUGGESTIONS = ['Which courses can I register for?', 'Show my mess-out history', 'Book badminton court 1 tomorrow at 17:00', 'I need a venue for a society event with 100 participants', 'What is the status of my requisition?'];
 
 export function createChat({ full = false, role = 'student', onChange } = {}) {
-  const log = h('div', { class: 'chat-log' });
-  const input = h('input', { type: 'text', placeholder: 'Ask G-Cortex or tell it what to do…', maxlength: 2000, autocomplete: 'off' });
+  const log = h('div', { class: 'chat-log', 'aria-live': 'polite' });
+  const input = h('input', { type: 'text', placeholder: 'Ask G-Cortex or tell it what to do…', 'aria-label': 'Ask G-Cortex assistant', maxlength: 2000, autocomplete: 'off' });
   const send = h('button', { class: 'btn primary', type: 'submit' }, 'Send');
   const panel = h('div', { class: `chat-panel ${full ? 'chat-full open' : ''}` },
-    h('div', { class: 'chat-head' }, h('img', { src: '/static/img/logo.png', alt: '' }),
-      h('div', null, h('b', null, 'G-Cortex Assistant'), h('div', { class: 'small', style: 'opacity:.75' }, 'One assistant for courses, mess and campus resources')),
-      h('button', { onclick: newChat }, 'New chat')),
+    h('div', { class: 'chat-head' }, h('img', { src: '/static/img/logo.png', alt: '', width: 32, height: 32 }),
+      h('div', null, h('b', null, 'G-Cortex Assistant'), h('div', { class: 'small', style: 'opacity:.78' }, 'One assistant for courses, mess and campus resources')),
+      h('button', { type: 'button', onclick: newChat }, 'New chat')),
     log,
-    h('div', { class: 'chips' }, (role === 'student' ? SUGGESTIONS : ['What can you do?']).slice(0, 4).map(s => h('span', { class: 'chip', onclick: () => ask(s) }, s))),
+    h('div', { class: 'chips' }, (role === 'student' ? SUGGESTIONS : ['What can you do?']).slice(0, 4).map(s => h('button', { type: 'button', class: 'chip', onclick: () => ask(s) }, s))),
     h('form', { class: 'chat-form', onsubmit: (e) => { e.preventDefault(); const v = input.value.trim(); if (v) { input.value = ''; ask(v); } } }, input, send));
 
   function add(role, html, node) {
@@ -44,14 +44,14 @@ export function createChat({ full = false, role = 'student', onChange } = {}) {
     const box = h('div');
     actions.forEach(a => {
       const row = h('div', { class: 'confirm-row' },
-        h('button', { class: 'btn primary sm', onclick: async () => {
+        h('button', { type: 'button', class: 'btn primary sm', onclick: async () => {
           row.querySelectorAll('button').forEach(b => b.disabled = true);
           try {
             const r = await api.post(`/api/orchestrator/actions/${a.action_id}/confirm`);
             add('bot', md((r.ok ? '✅ ' : '⚠️ ') + r.message)); row.remove(); if (r.ok && onChange) onChange();
           } catch (e) { add('bot', md('⚠️ ' + e.message)); row.remove(); }
         } }, 'Confirm'),
-        h('button', { class: 'btn sm', onclick: async () => {
+        h('button', { type: 'button', class: 'btn sm', onclick: async () => {
           try { await api.post(`/api/orchestrator/actions/${a.action_id}/cancel`); add('bot', md('Cancelled. Nothing was changed.')); } catch (e) { /* already resolved */ }
           row.remove();
         } }, 'Cancel'));

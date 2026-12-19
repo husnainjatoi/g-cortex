@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { h, clear, toast, put, passwordInput, field, form } from './ui.js';
+import { h, clear, toast, put, passwordInput, field, form, ICONS, themeToggleButton } from './ui.js';
 import { createChat } from './chat.js';
 
 const root = document.getElementById('app');
@@ -39,8 +39,23 @@ const home = () => ({ student: '#/dashboard', faculty: '#/approvals', admin: '#/
 
 const BELL = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>';
 let content, chatDrawer, bell;
-const setBell = (n) => { if (!bell) return; bell.innerHTML = BELL + (n ? `<span class="bell-n">${Number(n)}</span>` : ''); bell.setAttribute('aria-label', n ? `Notifications, ${Number(n)} unread` : 'Notifications'); };
+const setBell = (n) => {
+  if (!bell) return;
+  const count = Number(n) || 0;
+  bell.innerHTML = BELL + (count ? `<span class="bell-n">${count}</span>` : '');
+  const label = count ? `Notifications, ${count} unread` : 'Notifications';
+  bell.setAttribute('aria-label', label);
+  bell.setAttribute('data-tooltip', label);
+};
 export const refresh = () => route();
+
+function closeDropdowns() {
+  document.querySelectorAll('.dd.open').forEach(d => {
+    d.classList.remove('open');
+    const btn = d.querySelector('[aria-haspopup="true"]');
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+  });
+}
 
 async function route() {
   if (!S.user) return renderLogin();
@@ -48,17 +63,33 @@ async function route() {
   const path = (location.hash.replace(/^#/, '') || '').split('?')[0];
   if (!routes[path]) { location.hash = home(); return; }
   document.body.classList.toggle('on-assistant', path === '/assistant');
-  document.body.classList.toggle('on-assistant', path === '/assistant');
   markActive(path);
-  document.getElementById('topnav')?.classList.remove('open');
-  document.querySelectorAll('.dd.open').forEach(d => d.classList.remove('open'));
-  clear(content).append(h('div', { class: 'muted' }, 'Loading…'));
+  const topnav = document.getElementById('topnav');
+  if (topnav) {
+    topnav.classList.remove('open');
+    const mb = topnav.querySelector('.menu-btn');
+    if (mb) mb.setAttribute('aria-expanded', 'false');
+  }
+  closeDropdowns();
+  clear(content).append(h('div', { class: 'page-loading' }, 'Loading…'));
   try {
     const mod = await routes[path]();
-    const frag = h('div'); await mod.render(frag, { user: S.user, refresh: route });
+    const frag = h('div', { class: 'page-root' });
+    await mod.render(frag, { user: S.user, refresh: route });
+    // Separate full-bleed hero page-head from overlapping centered page-body cleanly across all pages
+    const first = frag.firstElementChild;
+    if (first && first.classList.contains('page-head')) {
+      const bodyWrap = h('div', { class: 'page-body' });
+      while (first.nextSibling) bodyWrap.append(first.nextSibling);
+      frag.append(bodyWrap);
+    } else {
+      const bodyWrap = h('div', { class: 'page-body', style: 'margin-top:24px' });
+      while (frag.firstChild) bodyWrap.append(frag.firstChild);
+      frag.append(bodyWrap);
+    }
     clear(content).append(frag);
   } catch (e) {
-    clear(content).append(h('div', { class: 'alert bad' }, e.status === 403 ? 'You do not have permission to view this page.' : e.message));
+    clear(content).append(h('div', { class: 'alert bad', role: 'alert' }, e.status === 403 ? 'You do not have permission to view this page.' : e.message));
   }
   updateBell();
 }
@@ -75,60 +106,124 @@ function markActive(path) {
 function navItem(item) {
   if (typeof item[1] === 'string') return h('a', { href: item[0], 'data-href': item[0], class: 'navlink' }, item[1]);
   const [label, kids] = item;
+  const trigger = h('button', {
+    type: 'button',
+    class: 'navlink',
+    'aria-haspopup': 'true',
+    'aria-expanded': 'false',
+    onclick: (e) => {
+      e.stopPropagation();
+      const wasOpen = dd.classList.contains('open');
+      closeDropdowns();
+      dd.classList.toggle('open', !wasOpen);
+      trigger.setAttribute('aria-expanded', String(!wasOpen));
+    },
+  }, label, h('span', { class: 'caret', html: ICONS.chevron }));
   const dd = h('div', { class: 'dd' },
-    h('button', { class: 'navlink', 'aria-haspopup': 'true', onclick: (e) => { e.stopPropagation(); const open = dd.classList.contains('open'); document.querySelectorAll('.dd.open').forEach(d => d.classList.remove('open')); dd.classList.toggle('open', !open); } }, label, h('span', { class: 'caret' }, '▾')),
+    trigger,
     h('div', { class: 'dd-menu' }, kids.map(([href, text]) => h('a', { href, 'data-href': href }, text))));
   return dd;
 }
 
+let docListenersBound = false;
+
 function layout() {
   clear(root);
   const links = h('nav', { class: 'navlinks', 'aria-label': 'Main' }, navFor(S.user).map(navItem));
-  bell = h('a', { href: '#/notifications', class: 'iconbtn', title: 'Notifications', 'aria-label': 'Notifications' }); setBell(S.user.unread_notifications);
+  bell = h('a', { href: '#/notifications', class: 'iconbtn bell-btn', title: 'Notifications', 'aria-label': 'Notifications', 'data-tooltip': 'Notifications', 'data-tooltip-pos': 'bottom' });
+  setBell(S.user.unread_notifications);
   const initials = S.user.full_name.split(' ').map(w => w[0]).slice(0, 2).join('').toUpperCase();
+  const profileBtn = h('button', {
+    type: 'button',
+    class: 'avatar',
+    'aria-haspopup': 'true',
+    'aria-expanded': 'false',
+    'aria-label': 'Account menu',
+    onclick: (e) => {
+      e.stopPropagation();
+      const wasOpen = profile.classList.contains('open');
+      closeDropdowns();
+      profile.classList.toggle('open', !wasOpen);
+      profileBtn.setAttribute('aria-expanded', String(!wasOpen));
+    },
+  }, initials);
   const profile = h('div', { class: 'dd profile' },
-    h('button', { class: 'avatar', 'aria-haspopup': 'true', 'aria-label': 'Account menu', onclick: (e) => { e.stopPropagation(); const open = profile.classList.contains('open'); document.querySelectorAll('.dd.open').forEach(d => d.classList.remove('open')); profile.classList.toggle('open', !open); } }, initials),
+    profileBtn,
     h('div', { class: 'dd-menu right' },
-      h('div', { class: 'who' }, h('b', null, S.user.full_name), h('span', { class: 'small muted' }, S.user.role === 'admin' ? `Administrator · ${S.user.scopes.join(', ')}` : `${S.user.role} · ${S.user.user_id}`)),
-      h('a', { href: '#/profile', 'data-href': '#/profile' }, 'Profile & password'), h('a', { href: '#/notifications', 'data-href': '#/notifications' }, 'Notifications & activity'),
-      h('button', { class: 'linkbtn', onclick: async () => { await api.post('/api/auth/logout').catch(() => {}); S.user = null; sessionStorage.removeItem('gcortex_chat'); location.hash = ''; renderLogin(); } }, 'Sign out')));
+      h('div', { class: 'who' }, h('b', null, S.user.full_name), h('span', { class: 'small muted tnum' }, S.user.role === 'admin' ? `Administrator · ${S.user.scopes.join(', ')}` : `${S.user.role} · ${S.user.user_id}`)),
+      h('a', { href: '#/profile', 'data-href': '#/profile' }, 'Profile & password'),
+      h('a', { href: '#/notifications', 'data-href': '#/notifications' }, 'Notifications & activity'),
+      h('button', { type: 'button', class: 'linkbtn signout-btn', onclick: async () => { await api.post('/api/auth/logout').catch(() => {}); S.user = null; sessionStorage.removeItem('gcortex_chat'); location.hash = ''; renderLogin(); } }, 'Sign out')));
   const bar = h('header', { class: 'topnav', id: 'topnav' },
     h('div', { class: 'topnav-inner' },
-      h('a', { class: 'brand', href: '#', onclick: (e) => { e.preventDefault(); location.hash = home(); } }, h('img', { src: '/static/img/logo.png', alt: 'G-Cortex' }), h('span', null, 'G-Cortex', h('small', null, 'GIKI Campus Portal'))),
+      h('a', { class: 'brand', href: '#', onclick: (e) => { e.preventDefault(); location.hash = home(); } },
+        h('img', { src: '/static/img/logo.png', alt: 'G-Cortex', width: 34, height: 34 }),
+        h('span', null, 'G-Cortex', h('small', null, 'GIKI Campus Portal'))),
       links,
       h('div', { class: 'topnav-right' },
-        h('button', { class: 'btn sm assistant-btn', onclick: () => { if (location.hash === '#/assistant') return; window.__chatDrawer.classList.toggle('open'); window.__chat.focus(); }, title: 'Ask G-Cortex' }, '✦', h('span', { class: 'lbl' }, ' Ask')),
+        h('button', { type: 'button', class: 'btn sm assistant-btn', onclick: () => { if (location.hash === '#/assistant') return; window.__chatDrawer.classList.toggle('open'); window.__chat.focus(); }, title: 'Ask G-Cortex' }, '✦', h('span', { class: 'lbl' }, ' Ask')),
+        themeToggleButton('iconbtn theme-btn'),
         bell, profile,
-        h('button', { class: 'menu-btn iconbtn', 'aria-label': 'Menu', 'aria-expanded': 'false', onclick: (e) => { const o = bar.classList.toggle('open'); e.currentTarget.setAttribute('aria-expanded', o); } }, '☰'))));
-  content = h('main', { class: 'content' });
-  root.append(bar, content);
-  document.addEventListener('click', () => document.querySelectorAll('.dd.open').forEach(d => d.classList.remove('open')));
+        h('button', { type: 'button', class: 'menu-btn iconbtn', 'aria-label': 'Menu', 'aria-expanded': 'false', onclick: (e) => { const o = bar.classList.toggle('open'); e.currentTarget.setAttribute('aria-expanded', String(o)); } }, '☰'))));
+  content = h('main', { class: 'content', id: 'main-content', tabindex: '-1' });
+  const skip = h('a', { href: '#main-content', class: 'skip-link', onclick: (e) => { e.preventDefault(); content.focus(); } }, 'Skip to main content');
+  root.append(skip, bar, content);
+  if (!docListenersBound) {
+    docListenersBound = true;
+    document.addEventListener('click', closeDropdowns);
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDropdowns(); });
+  }
   const chat = createChat({ role: S.user.role, onChange: () => route() });
   chatDrawer = chat.el; window.__chat = chat; window.__chatDrawer = chatDrawer;
-  const fab = h('button', { class: 'chat-fab', title: 'Ask G-Cortex', 'aria-label': 'Open assistant', onclick: () => { chatDrawer.classList.toggle('open'); chat.focus(); } }, '✦');
+  const fab = h('button', {
+    type: 'button',
+    class: 'chat-fab',
+    title: 'Ask G-Cortex',
+    'aria-label': 'Open assistant',
+    onclick: () => { chatDrawer.classList.toggle('open'); chat.focus(); },
+  },
+    h('span', { class: 'chat-fab-label', 'aria-hidden': 'true' }, 'Ask AI Assistant'),
+    h('span', { class: 'chat-fab-glyph', 'aria-hidden': 'true' }, '✦'));
   root.append(chatDrawer, fab);
 }
 
 function renderLogin() {
   clear(root);
+  document.body.classList.remove('on-assistant');
   const err = h('div');
-  const email = h('input', { type: 'email', name: 'email', required: true, autocomplete: 'username', placeholder: 'u2024405@giki.edu.pk' });
-  const pwWrap = passwordInput({ name: 'password', required: true, autocomplete: 'current-password' }); const pw = pwWrap.querySelector('input');
-  const btn = h('button', { class: 'btn primary', type: 'submit', style: 'width:100%;justify-content:center;padding:11px' }, 'Sign in');
+  const email = h('input', { id: 'login-email', type: 'email', name: 'email', required: true, autocomplete: 'username', spellcheck: 'false', placeholder: 'u2024405@giki.edu.pk' });
+  const pwWrap = passwordInput({ id: 'login-password', name: 'password', required: true, autocomplete: 'current-password' });
+  const pw = pwWrap.querySelector('input');
+  const btn = h('button', { class: 'btn primary login-submit', type: 'submit' }, 'Sign in');
   const f = h('form', { onsubmit: async (e) => {
     e.preventDefault(); btn.disabled = true; clear(err);
     try { const u = await api.post('/api/auth/login', { email: email.value, password: pw.value }); S.user = u; boot(u); }
-    catch (ex) { err.append(h('div', { class: 'alert bad' }, ex.message)); btn.disabled = false; }
+    catch (ex) { err.append(h('div', { class: 'alert bad', role: 'alert' }, ex.message)); btn.disabled = false; }
   } },
-    h('h1', null, 'Sign in'), h('p', { class: 'muted', style: 'margin:0 0 18px' }, 'Use your GIKI email and portal password. Your role is determined by your account record.'),
-    err, h('div', { class: 'field' }, h('label', null, 'Email'), email), h('div', { class: 'field' }, h('label', null, 'Password'), pwWrap), btn,
-    h('p', { class: 'hint', style: 'margin-top:14px' }, 'Forgot your password or no account yet? Contact the Directorate of Student Affairs / IT office to be provisioned.'));
+    h('h1', null, 'Sign in'),
+    h('p', { class: 'login-subtitle' }, 'Use your GIKI email and portal password. Your role is determined by your account record.'),
+    err,
+    h('div', { class: 'field' }, h('label', { for: 'login-email' }, 'Email'), email),
+    h('div', { class: 'field' }, h('label', { for: 'login-password' }, 'Password'), pwWrap),
+    btn,
+    h('p', { class: 'login-help' }, 'Forgot your password or no account yet? Contact the Directorate of Student Affairs / IT office to be provisioned.'));
+
   root.append(h('div', { class: 'login-wrap' },
-    h('section', { class: 'login-hero' }, h('img', { src: '/static/img/logo.png', alt: 'G-Cortex logo' }), h('h1', null, 'G-Cortex'),
-      h('p', null, 'The campus operating system for GIKI — academics, dining and campus resources in one place, with an assistant that can do the work for you.'),
-      h('ul', null, h('li', null, 'Register for courses with live prerequisite and timetable checks'), h('li', null, 'Monthly mess bills, your security deposit and a dynamic dining QR'),
-        h('li', null, 'Sports bookings, venue requisitions and lab equipment custody'))),
-    h('section', { class: 'login-card' }, f)));
+    themeToggleButton('login-theme-toggle'),
+    h('section', { class: 'login-hero', 'aria-label': 'G-Cortex overview' },
+      h('div', { class: 'login-hero-inner' },
+        h('div', { class: 'login-brand-row' },
+          h('div', { class: 'login-logo-box' }, h('img', { src: '/static/img/logo.png', alt: 'G-Cortex logo', width: 52, height: 52 })),
+          h('div', null,
+            h('div', { style: 'font-family:var(--font-display);font-size:34px;font-weight:800;letter-spacing:-0.03em;color:#fff;line-height:1.1' }, 'G-Cortex'),
+            h('div', { class: 'login-brand-tag' }, 'GIKI Campus Portal'))),
+        h('p', { class: 'login-desc' }, 'The campus operating system for GIKI — academics, dining and campus resources in one place, with an assistant that can do the work for you.'),
+        h('ul', { class: 'login-features' },
+          h('li', null, h('span', { class: 'login-feat-icon f-courses', html: ICONS.courses }), h('span', null, 'Register for courses with live prerequisite and timetable checks')),
+          h('li', null, h('span', { class: 'login-feat-icon f-mess', html: ICONS.mess }), h('span', null, 'Monthly mess bills, your security deposit and a dynamic dining QR')),
+          h('li', null, h('span', { class: 'login-feat-icon f-sports', html: ICONS.sports }), h('span', null, 'Sports bookings, venue requisitions and lab equipment custody'))))),
+    h('section', { class: 'login-card', 'aria-label': 'Sign in form' },
+      h('div', { class: 'login-form-shell' }, f))));
 }
 
 function boot(u) {
@@ -153,11 +248,13 @@ function renderForcePasswordChange() {
     }, 'Set new password');
   f.querySelector('.form-grid').style.gridTemplateColumns = '1fr';
   root.append(h('div', { class: 'force-wrap' }, h('div', { class: 'force-card', id: 'force-password' },
-    h('img', { src: '/static/img/logo.png', alt: 'G-Cortex', style: 'height:44px' }),
-    h('h1', { style: 'margin:10px 0 6px' }, `Welcome to G-Cortex, ${S.user.full_name.split(' ')[0]}`),
-    h('p', { class: 'muted' }, 'You signed in with a temporary password issued by the university. To keep your account and personal records safe, please choose a private password before you continue.'),
+    h('div', { class: 'row', style: 'margin-bottom:14px' },
+      h('img', { src: '/static/img/logo.png', alt: 'G-Cortex', width: 42, height: 42, style: 'border-radius:11px;border:1px solid var(--line)' }),
+      h('span', { style: 'font-family:var(--font-display);font-weight:700;font-size:16px' }, 'G-Cortex')),
+    h('h1', { style: 'margin:0 0 8px;font-size:22px' }, `Welcome to G-Cortex, ${S.user.full_name.split(' ')[0]}`),
+    h('p', { class: 'muted', style: 'margin-bottom:14px' }, 'You signed in with a temporary password issued by the university. To keep your account and personal records safe, please choose a private password before you continue.'),
     h('div', { class: 'alert warn' }, 'You cannot use the portal until you set a new password.'), f,
-    h('p', { style: 'margin-top:14px' }, h('button', { class: 'linkbtn', type: 'button', onclick: async () => { await api.post('/api/auth/logout').catch(() => {}); S.user = null; location.hash = ''; renderLogin(); } }, 'Sign out')))));
+    h('p', { style: 'margin-top:16px' }, h('button', { class: 'linkbtn', type: 'button', onclick: async () => { await api.post('/api/auth/logout').catch(() => {}); S.user = null; location.hash = ''; renderLogin(); } }, 'Sign out')))));
 }
 
 window.addEventListener('hashchange', () => { if (S.user) route(); });

@@ -19,8 +19,14 @@ export async function render(root, ctx) {
       { label: '', render: u => resettable(u) ? h('input', { type: 'checkbox', class: 'pick', style: 'width:auto', 'data-user': u.user_id, 'aria-label': `Select ${u.user_id}`, onchange: (e) => { e.target.checked ? picked.add(u.user_id) : picked.delete(u.user_id); syncBtn(); } }) : null },
       { label: 'ID', render: u => h('b', null, u.user_id) }, { label: 'Name', key: 'full_name' }, { label: 'Email', key: 'email' }, { label: 'Role', render: u => badge(u.role, u.role === 'admin' ? 'bad' : u.role === 'faculty' ? 'info' : 'mute') },
       { label: 'Scopes', render: u => u.scopes || '—' }, { label: 'Password', render: u => badge(...(STATE[u.credential_state] || STATE.none)) }, { label: 'Active', render: u => badge(u.is_active ? 'active' : 'cancelled') },
-      { label: '', render: u => h('span', { class: 'row' }, h('button', { class: 'btn sm', onclick: () => edit(u) }, 'Edit'),
-        resettable(u) ? h('button', { class: 'btn sm', onclick: () => resetOne(u) }, 'Reset password') : h('button', { class: 'btn sm', onclick: () => reset(u) }, 'Set password')) }], rows));
+      { label: '', class: 'nowrap', render: u => h('span', { class: 'row' }, h('button', { type: 'button', class: 'btn sm', onclick: () => edit(u) }, 'Edit'),
+        resettable(u) ? h('button', { type: 'button', class: 'btn sm', onclick: () => resetOne(u) }, 'Reset password') : h('button', { type: 'button', class: 'btn sm', onclick: () => reset(u) }, 'Set password'),
+        u.role === 'student' ? h('button', { type: 'button', class: 'btn sm danger', onclick: () => removeStudent(u) }, 'Delete') : null) }], rows));
+  }
+  async function removeStudent(u) {
+    if (!(await confirmDialog(`Delete student ${u.user_id}?`, `This permanently removes ${u.full_name} (${u.email}) and their enrollments, mess records, bookings, and requisitions from G-Cortex. This cannot be undone.`, 'Delete student', 'danger'))) return;
+    try { const r = await api.del(`/api/admin/users/${encodeURIComponent(u.user_id)}`); toast(r.message || 'Student deleted.', 'ok'); load(); }
+    catch (e) { toast(e.message, 'bad', 7000); }
   }
   function edit(u) {
     const r = select(['student', 'faculty', 'admin'], u.role); const act = select([['true', 'Active'], ['false', 'Deactivated']], String(u.is_active));
@@ -73,7 +79,7 @@ export async function render(root, ctx) {
         if (r.temporary_password) showCredentials([{ user_id: r.user_id, email: f.email.value, role: r.role, temporary_password: r.temporary_password }]); else toast('User created.', 'ok'); } }] });
   }
   q.addEventListener('input', () => { clearTimeout(q._t); q._t = setTimeout(load, 250); }); role.addEventListener('change', load);
-  root.append(h('div', { class: 'row', style: 'margin-bottom:12px' }, h('div', { style: 'flex:1;min-width:220px' }, q), h('div', null, role), provisionBtn, resetBtn, h('button', { class: 'btn primary', onclick: create }, '+ Add user')), out); await load();
+  root.append(h('div', { class: 'card', style: 'padding:14px 16px' }, h('div', { class: 'row' }, h('div', { style: 'flex:1;min-width:220px' }, q), h('div', null, role), provisionBtn, resetBtn, h('button', { type: 'button', class: 'btn primary', onclick: create }, '+ Add user'))), out); await load();
 }
 
 // Temporary passwords exist only in this dialog: they are not stored in readable form and cannot be retrieved later.

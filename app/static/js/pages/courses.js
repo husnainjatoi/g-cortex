@@ -1,5 +1,5 @@
 import { api, qs } from '../api.js';
-import { h, clear, put, table, badge, tabs, modal, confirmDialog, toast, field, select, form, pageHead, fmtDate, errorBox } from '../ui.js';
+import { h, clear, put, table, badge, tabs, modal, confirmDialog, toast, field, select, form, pageHead, fmtDate, errorBox, statCard, progressBar, emptyState, iconSpan } from '../ui.js';
 import { md } from '../chat.js';
 
 const DAYS = ['M', 'T', 'W', 'Th', 'F', 'Sa'];
@@ -37,21 +37,23 @@ export async function render(root, ctx) {
 
 async function catalog(ctx) {
   const wrap = h('div'); const out = h('div');
-  const q = h('input', { type: 'search', placeholder: 'Search code, title or topic…' });
-  const cat = select([['', 'All categories'], 'core', 'elective', 'math', 'humanities'], '');
-  const scope = select([['true', 'Offered this term'], ['false', 'Full official GIKI catalogue']], 'true');
+  const q = h('input', { type: 'search', placeholder: 'Search code, title or topic…', 'aria-label': 'Search courses' });
+  const cat = select([['', 'All categories'], 'core', 'elective', 'math', 'humanities'], '', { 'aria-label': 'Filter by category' });
+  const scope = select([['true', 'Offered this term'], ['false', 'Full official GIKI catalogue']], 'true', { 'aria-label': 'Catalogue scope' });
   async function load() {
     const rows = await api.get('/api/courses' + qs({ q: q.value, category: cat.value, offered_only: scope.value }));
     clear(out).append(table([
-      { label: 'Code', render: r => h('b', null, r.course_code) }, { label: 'Title', render: r => h('div', null, r.title, r.description ? h('div', { class: 'desc-clamp small muted' }, r.description) : null) }, { label: 'Cr', key: 'credits' },
-      { label: 'Timetable', render: r => h('span', null, r.slot || '—', r.lab_slot ? h('div', { class: 'small muted' }, `Lab: ${r.lab_slot}`) : null) },
+      { label: 'Code', render: r => h('b', { class: 'tnum' }, r.course_code) },
+      { label: 'Title', render: r => h('div', null, r.title, r.description ? h('div', { class: 'desc-clamp small muted', title: r.description }, r.description) : null) },
+      { label: 'Cr', key: 'credits', class: 'tnum' },
+      { label: 'Timetable', render: r => h('span', { class: 'tnum' }, r.slot || '—', r.lab_slot ? h('div', { class: 'small muted' }, `Lab: ${r.lab_slot}`) : null) },
       { label: 'Prerequisites', render: r => (r.prerequisites.length ? r.prerequisites.join(', ') : 'None') },
-      { label: 'Seats', render: r => `${r.seats_left}/${r.capacity}` },
-      { label: 'Status', render: r => r.student_status === 'not_offered' ? badge('catalogue only', 'mute') : badge(r.student_status) },
+      { label: 'Seats', class: 'tnum', render: r => `${r.seats_left}/${r.capacity}` },
+      { label: 'Status', render: r => r.student_status === 'not_offered' ? badge('catalogue only', 'mute', 'Listed in the official GIKI catalogue, not offered this term') : badge(r.student_status, undefined, r.student_status === 'blocked_prerequisites' ? 'Prerequisite courses required before registering' : null) },
       { label: '', class: 'nowrap', render: r => h('span', { class: 'row' },
-        h('button', { class: 'btn sm', onclick: () => details(r.course_code) }, 'Details'),
-        r.student_status === 'available' ? h('button', { class: 'btn sm primary', onclick: () => register(r) }, 'Register') : null) },
-    ], rows, { empty: 'No courses match.' }));
+        h('button', { type: 'button', class: 'btn sm', onclick: () => details(r.course_code) }, 'Details'),
+        r.student_status === 'available' ? h('button', { type: 'button', class: 'btn sm primary', onclick: () => register(r) }, 'Register') : null) },
+    ], rows, { empty: 'No courses match.', emptyIcon: 'courses' }));
   }
   async function register(r) {
     let check;
@@ -87,20 +89,26 @@ async function catalog(ctx) {
       src ? h('p', { class: 'small muted', style: 'margin-top:14px' }, h('a', { href: src.source_page ? `${src.source_url}#page=${src.source_page}` : src.source_url, target: '_blank', rel: 'noopener' }, 'Course in the official catalogue')) : null) });
   }
   q.addEventListener('input', () => { clearTimeout(q._t); q._t = setTimeout(load, 250); }); cat.addEventListener('change', load); scope.addEventListener('change', load);
-  wrap.append(h('div', { class: 'row', style: 'margin-bottom:12px' }, h('div', { style: 'flex:1;min-width:220px' }, q), h('div', null, cat), h('div', null, scope)), out);
+  wrap.append(h('div', { class: 'card', style: 'padding:14px 16px' },
+    h('div', { class: 'row' }, h('div', { style: 'flex:1;min-width:220px' }, q), h('div', null, cat), h('div', null, scope))), out);
   await load(); return wrap;
 }
 
 async function mine(ctx) {
   const r = await api.get('/api/courses/me/registrations');
   const wrap = h('div');
-  wrap.append(h('div', { class: 'row', style: 'margin-bottom:12px' }, h('b', null, `${r.term}:`), `${r.total_credits} of ${r.max_credits} credit hours registered`));
+  const pct = (100 * (Number(r.total_credits) || 0)) / Math.max(1, Number(r.max_credits) || 1);
+  wrap.append(h('div', { class: 'card', 'data-accent': 'courses', style: 'padding:16px 20px' },
+    h('div', { class: 'row spread', style: 'margin-bottom:8px' },
+      h('div', { class: 'row' }, iconSpan('courses', 'card-title-icon accent-courses'), h('b', null, `${r.term}:`), h('span', { class: 'tnum' }, `${r.total_credits} of ${r.max_credits} credit hours registered`)),
+      badge(`${Math.round(pct)}% load`, 'info')),
+    progressBar(pct, { tooltip: `${r.total_credits} of ${r.max_credits} credit hours registered` })));
   wrap.append(table([
-    { label: 'Code', render: x => h('b', null, x.course_code) }, { label: 'Title', key: 'title' }, { label: 'Cr', key: 'credits' }, { label: 'Lecture', render: x => x.slot || '—' }, { label: 'Lab', render: x => x.lab_slot || '—' },
+    { label: 'Code', render: x => h('b', { class: 'tnum' }, x.course_code) }, { label: 'Title', key: 'title' }, { label: 'Cr', key: 'credits', class: 'tnum' }, { label: 'Lecture', class: 'tnum', render: x => x.slot || '—' }, { label: 'Lab', class: 'tnum', render: x => x.lab_slot || '—' },
     { label: 'Registered', render: x => fmtDate(x.registered_at) },
-    { label: '', render: x => h('button', { class: 'btn sm danger', onclick: async () => {
+    { label: '', render: x => h('button', { type: 'button', class: 'btn sm danger', onclick: async () => {
       if (!(await confirmDialog(`Drop ${x.course_code}?`, `This removes ${x.title} from your ${r.term} registration.`, 'Drop course', 'danger'))) return;
-      try { const res = await api.post(`/api/courses/${x.course_code}/drop`); toast(res.message, 'ok'); ctx.refresh(); } catch (e) { toast(e.message, 'bad', 7000); } } }, 'Drop') }], r.courses, { empty: 'You have not registered for any courses this term.' }));
+      try { const res = await api.post(`/api/courses/${x.course_code}/drop`); toast(res.message, 'ok'); ctx.refresh(); } catch (e) { toast(e.message, 'bad', 7000); } } }, 'Drop') }], r.courses, { empty: 'You have not registered for any courses this term.', emptyIcon: 'courses' }));
   return wrap;
 }
 
@@ -124,7 +132,7 @@ async function timetable() {
       grid.append(cell);
     });
   }
-  wrap.append(t.entries.length ? grid : h('div', { class: 'card empty' }, 'Register for courses to see your timetable.'));
+  wrap.append(t.entries.length ? h('div', { class: 'tt-scroll' }, grid) : h('div', { class: 'card empty' }, [...emptyState('Register for courses to see your timetable.', { icon: 'calendar' }).childNodes]));
   return wrap;
 }
 
@@ -141,58 +149,71 @@ async function degree() {
       const d = await api.get('/api/courses/me/degree-progress' + qs({ program: code, track }));
       put(trackSel, d.tracks.map(t => h('option', { value: t, selected: t === d.selected_track }, t))); trackSel.parentElement.style.display = d.tracks.length ? '' : 'none';
       const c = d.credits;
+      const donePct = Math.round((100 * (Number(c.completed) || 0)) / Math.max(1, Number(c.total) || 1));
       put(body,
         d.program.plan_status !== 'parsed' ? h('div', { class: 'alert warn' }, 'Part of this programme\'s plan could not be read unambiguously from the prospectus and is under administrator review.') : null,
         d.is_students_own_programme ? null : h('div', { class: 'alert info' }, `What-if: this is ${d.program.name}, not your programme. Courses you have already passed count wherever the same course code appears. Nothing is changed.`),
-        d.demo_assumption && d.is_students_own_programme ? h('p', { class: 'small muted' }, 'Some earlier results on this account were not entered by the registrar; this is not an official transcript.') : null,
-        h('div', { class: 'grid g4' }, statCard2('Completed', c.completed), statCard2('In progress', c.in_progress), statCard2('Remaining', c.remaining), statCard2('Programme total', c.total)),
+        d.demo_assumption && d.is_students_own_programme ? h('p', { class: 'small muted', style: 'margin-bottom:12px' }, 'Some earlier results on this account were not entered by the registrar; this is not an official transcript.') : null,
+        h('div', { class: 'grid g4', style: 'margin-bottom:18px' },
+          statCard('Completed (credit hours)', c.completed, `${donePct}% of programme`, { accent: 'courses', icon: 'award', progress: progressBar(donePct) }),
+          statCard('In progress (credit hours)', c.in_progress, null, { accent: 'courses', icon: 'clock' }),
+          statCard('Remaining (credit hours)', c.remaining, null, { accent: 'courses', icon: 'courses' }),
+          statCard('Programme total (credit hours)', c.total, null, { accent: 'courses', icon: 'shield' })),
         d.timetable_conflicts.length ? h('div', { class: 'alert warn' }, 'Timetable clashes with your registered courses: ', d.timetable_conflicts.map(x => `${x.course} vs ${x.conflicts_with}`).join(', ')) : null,
-        d.semesters.map(sem => h('div', { class: 'card' }, h('h3', null, `Semester ${sem.semester}`, h('span', { class: 'small muted' }, `  ${sem.credits_completed} credit hours completed`)),
-          table([{ label: 'Code', render: x => x.course_code ? h('b', null, x.course_code) : '—' }, { label: 'Course', key: 'title' }, { label: 'Cr', key: 'credit_hours' },
+        d.semesters.map(sem => h('div', { class: 'card' },
+          h('div', { class: 'card-head' },
+            h('h3', null, `Semester ${sem.semester}`),
+            h('span', { class: 'small muted tnum' }, `${sem.credits_completed} credit hours completed`)),
+          table([{ label: 'Code', render: x => x.course_code ? h('b', { class: 'tnum' }, x.course_code) : '—' }, { label: 'Course', key: 'title' }, { label: 'Cr', key: 'credit_hours', class: 'tnum' },
             { label: 'Prerequisites', render: x => x.prerequisites || '—' }, { label: 'Status', render: x => h('span', null, badge(...STATUS[x.status]), x.missing_prerequisites.length ? h('div', { class: 'small muted' }, `needs ${x.missing_prerequisites.join(', ')}`) : null) },
-            { label: 'Offered now', render: x => x.course_code ? (x.offered_this_term ? 'yes' : 'not scheduled') : '—' }], sem.courses))),
+            { label: 'Offered now', render: x => x.course_code ? (x.offered_this_term ? badge('yes', 'ok') : badge('not scheduled', 'mute')) : '—' }], sem.courses))),
         h('p', { class: 'small muted' }, d.notes.join(' '), ' ', h('a', { href: d.program.source_page ? `${d.program.source_url}#page=${d.program.source_page}` : d.program.source_url, target: '_blank', rel: 'noopener' }, 'Degree plan in the prospectus')));
     } catch (e) { put(body, errorBox(e)); }
   };
   prog.addEventListener('change', () => draw(prog.value)); trackSel.addEventListener('change', () => draw(prog.value, trackSel.value));
-  wrap.append(h('div', { class: 'card' }, h('div', { class: 'row' }, h('div', { style: 'min-width:260px' }, field('Degree programme', prog)), h('div', { style: 'min-width:260px' }, field('Track (semesters 5-8)', trackSel)))), body);
+  wrap.append(h('div', { class: 'card' }, h('div', { class: 'row' }, h('div', { style: 'min-width:260px;flex:1' }, field('Degree programme', prog)), h('div', { style: 'min-width:260px;flex:1' }, field('Track (semesters 5-8)', trackSel)))), body);
   await draw(mine.program ? mine.program.code : progs[0].code, mine.selected_track);
   return wrap;
 }
-const statCard2 = (l, v) => h('div', { class: 'card stat' }, h('div', { class: 'l' }, `${l} (credit hours)`), h('div', { class: 'v' }, v));
 
 async function planner() {
   const wrap = h('div');
-  const recOut = h('div'); const interests = h('input', { placeholder: 'e.g. machine learning, embedded systems' });
+  const recOut = h('div'); const interests = h('input', { placeholder: 'e.g. machine learning, embedded systems', 'aria-label': 'Academic interests' });
   const prof = await api.get('/api/courses/me/record');
   interests.value = (prof.profile && prof.profile.interests) || '';
   async function recs(save) {
     if (save) await api.put('/api/courses/me/interests', { interests: interests.value });
     const r = await api.get('/api/courses/me/recommendations' + qs({ interests: interests.value }));
-    clear(recOut).append(table([{ label: 'Course', render: x => h('b', null, `${x.course_code} – ${x.title}`) }, { label: 'Why', key: 'reason' }, { label: 'Eligible now', render: x => badge(x.eligible_now ? 'available' : 'blocked_prerequisites') }], r.recommendations, { empty: 'No matching electives found — try different interests.' }));
+    clear(recOut).append(table([{ label: 'Course', render: x => h('b', null, `${x.course_code} – ${x.title}`) }, { label: 'Why', key: 'reason' }, { label: 'Eligible now', render: x => badge(x.eligible_now ? 'available' : 'blocked_prerequisites') }], r.recommendations, { empty: 'No matching electives found — try different interests.', emptyIcon: 'courses' }));
   }
-  wrap.append(h('div', { class: 'card' }, h('h2', null, 'Elective recommendations'), h('div', { class: 'row' }, h('div', { style: 'flex:1;min-width:240px' }, interests),
-    h('button', { class: 'btn primary', onclick: () => recs(false).catch(e => toast(e.message, 'bad')) }, 'Recommend'), h('button', { class: 'btn', onclick: () => recs(true).catch(e => toast(e.message, 'bad')) }, 'Save as my interests')), h('div', { style: 'margin-top:12px' }, recOut)));
+  wrap.append(h('div', { class: 'card' },
+    h('div', { class: 'card-head' }, h('h2', null, iconSpan('courses', 'card-title-icon accent-courses'), 'Elective recommendations')),
+    h('div', { class: 'row' }, h('div', { style: 'flex:1;min-width:240px' }, interests),
+      h('button', { type: 'button', class: 'btn primary', onclick: () => recs(false).catch(e => toast(e.message, 'bad')) }, 'Recommend'),
+      h('button', { type: 'button', class: 'btn', onclick: () => recs(true).catch(e => toast(e.message, 'bad')) }, 'Save as my interests')),
+    h('div', { style: 'margin-top:14px' }, recOut)));
   recs(false);
 
   const minors = await api.get('/api/courses/minors'); const all = await api.get('/api/courses');
   const official = minors.filter(m => m.status === 'official'), unverified = minors.filter(m => m.status !== 'official');
   const out = h('div'); const sel = h('select', { multiple: true, size: Math.max(2, official.length) }, official.map(m => h('option', { value: m.minor_name, selected: true }, m.minor_name)));
   const extra = h('select', { multiple: true, size: 5 }, all.filter(c => c.student_status !== 'completed').map(c => h('option', { value: c.course_code }, `${c.course_code} – ${c.title}`)));
-  wrap.append(h('div', { class: 'card' }, h('h2', null, 'What-if degree & minor simulator'),
+  wrap.append(h('div', { class: 'card' },
+    h('div', { class: 'card-head' }, h('h2', null, iconSpan('award', 'card-title-icon accent-courses'), 'What-if degree & minor simulator')),
     h('div', { class: 'grid g2' }, field('Official minor(s) to evaluate', sel, unverified.length ? `Only officially published minors are listed. ${unverified.length} other minor(s) in the system are unverified and under administrator review.` : 'Hold Ctrl/Cmd to compare several minors'), field('Assume I also complete…', extra, 'Hypothetical courses — nothing is registered')),
-    h('button', { class: 'btn primary', onclick: async () => {
+    h('button', { type: 'button', class: 'btn primary', style: 'margin-top:8px', onclick: async () => {
       try {
         const r = await api.post('/api/courses/me/what-if', { minors: [...sel.selectedOptions].map(o => o.value), hypothetical_courses: [...extra.selectedOptions].map(o => o.value) });
-        put(clear(out), r.minors.map(m => h('div', { class: 'card flat' }, h('div', { class: 'row spread' }, h('h3', null, m.minor), m.progress_pct == null ? badge('official · no fixed requirement', 'info') : badge(`${m.progress_pct}% planned`, m.progress_pct >= 100 ? 'ok' : 'info')),
-          m.progress_pct != null ? h('div', { class: 'bar' }, h('i', { style: `width:${m.progress_pct}%` })) : null,
+        put(clear(out), r.minors.map(m => h('div', { class: 'card flat', style: 'margin-top:12px' },
+          h('div', { class: 'row spread', style: 'margin-bottom:8px' }, h('h3', { style: 'margin:0' }, m.minor), m.progress_pct == null ? badge('official · no fixed requirement', 'info') : badge(`${m.progress_pct}% planned`, m.progress_pct >= 100 ? 'ok' : 'info')),
+          m.progress_pct != null ? h('div', { style: 'margin-bottom:10px' }, progressBar(m.progress_pct)) : null,
           m.requirement_note ? h('div', { class: 'alert info' }, m.requirement_note) : null,
           m.course_pool ? h('p', null, h('b', null, 'Courses the prospectus lists for this minor: '), m.course_pool.join(', '), h('br'), 'You have completed: ', m.pool_completed.join(', ') || '—', h('br'), 'In progress / assumed: ', m.pool_in_progress.join(', ') || '—') : null,
           m.required_courses.length ? h('p', null, 'Completed: ', m.completed.join(', ') || '—', h('br'), 'In progress / assumed: ', m.in_progress_or_planned.join(', ') || '—', h('br'), 'Still needed: ', m.remaining.join(', ') || 'none', ` (${m.credits_remaining} credit hours)`) : null,
           m.source_url ? h('p', { class: 'small muted' }, m.offered_by ? `${m.offered_by} · ` : '', h('a', { href: m.source_url, target: '_blank', rel: 'noopener' }, 'Minor in the prospectus')) : null,
           Object.keys(m.prerequisite_blockers).length ? h('div', { class: 'alert warn' }, 'Blocked by prerequisites: ', Object.entries(m.prerequisite_blockers).map(([c, p]) => `${c} needs ${p.join(', ')}`).join(' · ')) : null,
           m.eligible_next.length ? h('p', null, h('b', null, 'You can take next: '), m.eligible_next.join(', ')) : null)),
-          Object.keys(r.shared_courses_between_minors).length ? h('div', { class: 'alert info' }, 'Shared between minors: ', Object.entries(r.shared_courses_between_minors).map(([k, v]) => `${k}: ${v.join(', ')}`).join(' · ')) : null);
+          Object.keys(r.shared_courses_between_minors).length ? h('div', { class: 'alert info', style: 'margin-top:12px' }, 'Shared between minors: ', Object.entries(r.shared_courses_between_minors).map(([k, v]) => `${k}: ${v.join(', ')}`).join(' · ')) : null);
       } catch (e) { toast(e.message, 'bad'); } } }, 'Simulate'), h('div', { style: 'margin-top:12px' }, out)));
   return wrap;
 }
@@ -200,7 +221,7 @@ async function planner() {
 async function ask() {
   const out = h('div', { class: 'ask-out', 'aria-live': 'polite' });
   const q = h('input', { placeholder: 'e.g. What is the add/drop policy?', maxlength: 500, 'aria-label': 'Your question' });
-  const btn = h('button', { class: 'btn primary' }, 'Ask');
+  const btn = h('button', { type: 'button', class: 'btn primary' }, 'Ask');
   const go = async () => {
     if (btn.disabled) return;
     btn.disabled = true; btn.textContent = 'Searching…';
@@ -216,21 +237,30 @@ async function ask() {
   };
   btn.addEventListener('click', go);
   q.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
-  return h('div', { class: 'card' }, h('h2', null, 'Ask GIKI'), h('p', { class: 'muted' }, 'Answers from official GIKI documents.'),
-    h('div', { class: 'row' }, h('div', { style: 'flex:1' }, q), btn), h('div', { style: 'margin-top:12px' }, out));
+  return h('div', { class: 'card' },
+    h('div', { class: 'card-head' }, h('h2', null, iconSpan('courses', 'card-title-icon accent-courses'), 'Ask GIKI')),
+    h('p', { class: 'muted', style: 'margin-bottom:14px' }, 'Answers from official GIKI documents.'),
+    h('div', { class: 'row' }, h('div', { style: 'flex:1' }, q), btn), h('div', { style: 'margin-top:14px' }, out));
 }
 
 async function record() {
   const r = await api.get('/api/courses/me/record');
   const wrap = h('div');
-  wrap.append(h('div', { class: 'grid g3', style: 'margin-bottom:14px' },
-    h('div', { class: 'card stat' }, h('div', { class: 'small muted' }, 'CGPA'), h('div', { class: 'big' }, r.cgpa != null ? r.cgpa.toFixed(2) : '—')),
-    h('div', { class: 'card stat' }, h('div', { class: 'small muted' }, 'Credits earned'), h('div', { class: 'big' }, r.credits_earned)),
-    h('div', { class: 'card stat' }, h('div', { class: 'small muted' }, 'Programme'), h('div', null, r.profile.program || '—', r.profile.current_semester ? h('div', { class: 'small muted' }, `Semester ${r.profile.current_semester}`) : null))));
-  if (!r.history.length) { wrap.append(h('div', { class: 'card empty' }, 'No completed courses on record.')); return wrap; }
-  [...r.terms].reverse().forEach(t => wrap.append(h('div', { class: 'card record-term', style: 'margin-bottom:12px' },
-    h('div', { class: 'row spread' }, h('h3', { style: 'margin:0' }, t.term), h('span', { class: 'muted' }, t.gpa != null ? `GPA ${t.gpa.toFixed(2)} · ${t.credits} credits` : '')),
-    table([{ label: 'Code', render: x => h('b', null, x.course_code) }, { label: 'Title', key: 'title' }, { label: 'Credits', key: 'credits' },
+  wrap.append(h('div', { class: 'grid g3', style: 'margin-bottom:18px' },
+    h('div', { class: 'card stat', 'data-accent': 'courses' },
+      h('div', { class: 'stat-top' }, h('div', { class: 'l' }, 'CGPA'), iconSpan('award')),
+      h('div', { class: 'big' }, r.cgpa != null ? r.cgpa.toFixed(2) : '—')),
+    h('div', { class: 'card stat', 'data-accent': 'courses' },
+      h('div', { class: 'stat-top' }, h('div', { class: 'l' }, 'Credits earned'), iconSpan('courses')),
+      h('div', { class: 'big' }, r.credits_earned)),
+    h('div', { class: 'card stat', 'data-accent': 'courses' },
+      h('div', { class: 'stat-top' }, h('div', { class: 'l' }, 'Programme'), iconSpan('shield')),
+      h('div', { style: 'font-weight:700;font-size:16px;margin-top:4px' }, r.profile.program || '—'),
+      r.profile.current_semester ? h('div', { class: 's' }, `Semester ${r.profile.current_semester}`) : null)));
+  if (!r.history.length) { wrap.append(h('div', { class: 'card empty' }, [...emptyState('No completed courses on record.', { icon: 'courses' }).childNodes])); return wrap; }
+  [...r.terms].reverse().forEach(t => wrap.append(h('div', { class: 'card record-term', style: 'margin-bottom:14px' },
+    h('div', { class: 'card-head' }, h('h3', { style: 'margin:0' }, t.term), h('span', { class: 'small muted tnum' }, t.gpa != null ? `GPA ${t.gpa.toFixed(2)} · ${t.credits} credits` : '')),
+    table([{ label: 'Code', render: x => h('b', { class: 'tnum' }, x.course_code) }, { label: 'Title', key: 'title' }, { label: 'Credits', key: 'credits', class: 'tnum' },
       { label: 'Grade', render: x => h('span', null, badge(x.grade, gradeTone(x.grade)), x.repeated ? h('span', { class: 'small muted' }, ' repeated') : null) }], t.courses))));
   wrap.append(h('p', { class: 'small muted' }, 'CGPA counts the latest attempt of each course; W, I, E and P are not included.', r.unofficial ? ' This is not an official transcript.' : ''));
   return wrap;

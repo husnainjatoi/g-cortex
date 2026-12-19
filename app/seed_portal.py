@@ -45,6 +45,13 @@ def seed() -> None:
             for code, grade in HISTORY[uid]:
                 cur.execute("INSERT INTO course_history (user_id, course_code, grade, term, source) VALUES (%s,%s,%s,'Previous','seed') ON CONFLICT DO NOTHING", (uid, code, grade))
             cur.execute("UPDATE student_profiles SET interests=%s, current_semester=%s WHERE user_id=%s AND interests=''", (INTERESTS[uid], SEMESTER[uid], uid))
+            cur.execute(
+                """UPDATE student_profiles
+                   SET program='BS Computer Engineering',
+                       program_id=COALESCE((SELECT program_id FROM academic_programs WHERE code='BSCE' LIMIT 1), program_id)
+                   WHERE user_id=%s""",
+                (uid,),
+            )
         # team-seeded societies (campus_societies) become legacy rows of the master societies table; official ones are imported by app.services.societies
         cur.execute("""INSERT INTO societies (name, name_key, category, origin, advisor_id)
                        SELECT society_name, lower(regexp_replace(society_name, '[^a-zA-Z0-9]+', '', 'g')), category, 'legacy', advisor_id FROM campus_societies ON CONFLICT (name_key) DO NOTHING""")

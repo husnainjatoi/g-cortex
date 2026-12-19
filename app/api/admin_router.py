@@ -180,6 +180,11 @@ def update_user(user_id: str, body: UserPatch, actor: Actor = Depends(current_ac
     return auth.update_user(actor, user_id, **body.model_dump(exclude_unset=True))
 
 
+@router.delete("/users/{user_id}")
+def delete_user(user_id: str, actor: Actor = Depends(current_actor)):
+    return auth.delete_user(actor, user_id)
+
+
 @router.put("/users/{user_id}/dob")
 def set_dob(user_id: str, body: DobBody, actor: Actor = Depends(current_actor)):
     auth.set_date_of_birth(actor, user_id, body.date_of_birth)

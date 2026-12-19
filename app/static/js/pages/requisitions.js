@@ -1,7 +1,20 @@
 import { api, qs } from '../api.js';
-import { h, clear, put, clearFieldErrors, showFieldErrors, table, badge, tabs, modal, confirmDialog, toast, field, select, form, pageHead, fmtDate, addDays, errorBox } from '../ui.js';
+import { h, clear, put, clearFieldErrors, showFieldErrors, table, badge, tabs, modal, confirmDialog, toast, field, select, form, pageHead, fmtDate, addDays, errorBox, actionLink, iconSpan, emptyState } from '../ui.js';
 
-export function stages(r) { return h('div', { class: 'stages' }, r.stages.map((s, i) => [i ? h('span', { class: 'muted' }, '→') : null, h('span', { class: `stage ${s.state}`, title: s.comments || '' }, `${s.tier}. ${s.label}${s.state === 'approved' ? ' ✓' : s.state === 'rejected' ? ' ✗' : s.state === 'current' ? ' …' : ''}`)])); }
+export function stages(r) {
+  const dotTone = { approved: 'ok', rejected: 'bad', current: 'req' };
+  return h('div', { class: 'stages' }, r.stages.map((s, i) => [
+    i ? h('span', { class: 'muted', 'aria-hidden': 'true' }, '→') : null,
+    h('span', {
+      class: `stage ${s.state}`,
+      title: s.comments || '',
+      'data-tooltip': s.comments || null,
+      tabindex: s.comments ? '0' : null,
+    },
+      h('span', { class: `status-dot ${dotTone[s.state] || ''}` }),
+      `${s.tier}. ${s.label}${s.state === 'approved' ? ' ✓' : s.state === 'rejected' ? ' ✗' : s.state === 'current' ? ' …' : ''}`),
+  ]));
+}
 
 const DRAFT_KEY = 'gcortex_reservation_draft';
 const loadDraft = () => { try { return JSON.parse(sessionStorage.getItem(DRAFT_KEY) || '{}'); } catch (_) { return {}; } };
@@ -25,14 +38,14 @@ function reserve(venue_id, extra = {}) {
 
 async function mine(ctx) {
   const rows = await api.get('/api/req/requisitions?scope=mine');
-  return table([{ label: 'ID', render: r => h('b', null, r.requisition_id) }, { label: 'Event', render: r => h('div', null, r.event_title, h('div', { class: 'small muted' }, r.reservation_type === 'individual' ? 'Individual reservation' : `Society: ${r.society_display || r.society_name}`, r.reservation_type === 'society' && r.authority_verified === false ? h('span', null, ' ', badge('authority to be confirmed', 'warn')) : null)) },
-    { label: 'Venue & time', render: r => h('div', null, r.venue_name, h('div', { class: 'small muted' }, `${fmtDate(r.booking_date)} ${r.start_time} · ${r.duration_hours}h · ${r.expected_attendees} people`)) },
-    { label: 'Approval progress', render: r => h('div', null, stages(r), r.pending_authority ? h('div', { class: 'small muted' }, `Waiting on ${r.pending_authority}`) : null,
-        (r.stages.find(s => s.state === 'rejected') || {}).comments ? h('div', { class: 'small', style: 'color:var(--bad)' }, `Reason: ${r.stages.find(s => s.state === 'rejected').comments}`) : null) },
+  return table([{ label: 'ID', render: r => h('b', { class: 'tnum' }, r.requisition_id) }, { label: 'Event', render: r => h('div', null, r.event_title, h('div', { class: 'small muted' }, r.reservation_type === 'individual' ? 'Individual reservation' : `Society: ${r.society_display || r.society_name}`, r.reservation_type === 'society' && r.authority_verified === false ? h('span', null, ' ', badge('authority to be confirmed', 'warn')) : null)) },
+    { label: 'Venue & time', render: r => h('div', null, r.venue_name, h('div', { class: 'small muted tnum' }, `${fmtDate(r.booking_date)} ${r.start_time} · ${r.duration_hours}h · ${r.expected_attendees} people`)) },
+    { label: 'Approval progress', render: r => h('div', null, stages(r), r.pending_authority ? h('div', { class: 'small muted', style: 'margin-top:4px' }, `Waiting on ${r.pending_authority}`) : null,
+        (r.stages.find(s => s.state === 'rejected') || {}).comments ? h('div', { class: 'small', style: 'color:var(--bad);margin-top:4px' }, `Reason: ${r.stages.find(s => s.state === 'rejected').comments}`) : null) },
     { label: 'Status', render: r => badge(r.status) },
-    { label: '', render: r => ['rejected', 'cancelled'].includes(r.status) ? null : h('button', { class: 'btn sm danger', onclick: async () => {
+    { label: '', render: r => ['rejected', 'cancelled'].includes(r.status) ? null : h('button', { type: 'button', class: 'btn sm danger', onclick: async () => {
       if (!(await confirmDialog(`Cancel ${r.requisition_id}?`, 'Any reserved venue slot will be released.', 'Cancel requisition', 'danger'))) return;
-      try { const x = await api.post(`/api/req/requisitions/${r.requisition_id}/cancel`); toast(x.message, 'ok'); ctx.refresh(); } catch (e) { toast(e.message, 'bad'); } } }, 'Cancel') }], rows, { empty: 'You have not filed any requisitions.' });
+      try { const x = await api.post(`/api/req/requisitions/${r.requisition_id}/cancel`); toast(x.message, 'ok'); ctx.refresh(); } catch (e) { toast(e.message, 'bad'); } } }, 'Cancel') }], rows, { empty: 'You have not filed any requisitions.', emptyIcon: 'req' });
 }
 
 async function create(ctx) {
@@ -90,13 +103,13 @@ async function create(ctx) {
       put(holderCard, h('div', { class: 'alert ok', id: 'reservation-result' }, h('b', null, `${r.requisition_id} submitted. `), r.message),
         h('p', null, 'Status: ', badge(r.status), ' · Next approver: ', h('b', null, r.next_approver)),
         r.reservation_type === 'society' && !r.authority_verified ? h('div', { class: 'alert warn' }, 'Your authority to reserve for this society could not be verified from membership records. An administrator will confirm it during approval.') : null,
-        h('p', null, h('a', { href: '#/requisitions?tab=mine', onclick: () => setTimeout(() => ctx.refresh(), 0) }, 'View my requisitions →')));
+        h('div', { class: 'card-actions-foot' }, actionLink('#/requisitions?tab=mine', 'View my requisitions', { accent: 'req', onclick: () => setTimeout(() => ctx.refresh(), 0) })));
     }, 'Submit reservation request');
   f.addEventListener('input', (e) => { const n = e.target.name; if (n) saveDraft({ [n]: e.target.value }); if (n === 'venue_id') showVenue(); });
   venueSel.after(venueInfo);
   info();
   const holderCard = h('div', { class: 'card' });
-  put(holderCard, notice ? h('div', { class: 'alert warn' }, notice) : null, h('p', { class: 'muted' }, 'Not sure which venue fits? Use “Find a venue” first, then choose “Reserve This Venue”. Your selections are kept while you fill in the form.'), f);
+  put(holderCard, notice ? h('div', { class: 'alert warn' }, notice) : null, h('p', { class: 'muted', style: 'margin-bottom:14px' }, 'Not sure which venue fits? Use “Find a venue” first, then choose “Reserve This Venue”. Your selections are kept while you fill in the form.'), f);
   return holderCard;
 }
 
@@ -109,11 +122,11 @@ async function venues(ctx) {
   const dt = h('input', { name: 'date', type: 'date' }); const tm = h('input', { name: 'start_time', type: 'time' });
   const dur = h('input', { name: 'duration_hours', type: 'number', min: 0.5, max: 12, step: 0.5, value: 2 });
   const acc = h('input', { type: 'checkbox', name: 'step_free', style: 'width:auto' });
-  const q = h('input', { type: 'search', placeholder: 'Search venues by name or facility' }); const list = h('div');
+  const q = h('input', { type: 'search', placeholder: 'Search venues by name or facility', 'aria-label': 'Search venues' }); const list = h('div');
   const facList = (v) => (Array.isArray(v.facilities) ? v.facilities : String([v.facilities, v.equipment].filter(Boolean).join(',')).split(',').map(x => x.trim()).filter(Boolean));
   const card = (v, hint) => h('div', { class: 'card flat venue-card' },
     h('div', { class: 'row spread' }, h('b', null, v.name), v.match_score != null ? badge(`${v.match_score}% match`, 'info') : badge(v.category.replace('_', ' '), 'mute')),
-    h('div', { class: 'small muted' }, [v.building, `${v.capacity} seats`, v.open_hours || (v.open_from && v.open_until ? `${v.open_from.slice(0, 5)}–${v.open_until.slice(0, 5)}` : null),
+    h('div', { class: 'small muted tnum' }, [v.building, `${v.capacity} seats`, v.open_hours || (v.open_from && v.open_until ? `${v.open_from.slice(0, 5)}–${v.open_until.slice(0, 5)}` : null),
       v.accessible ?? v.wheelchair_accessible ? 'step-free access' : null, v.requires_approval === false ? 'no approval needed' : 'approval required'].filter(Boolean).join(' · ')),
     v.description ? h('div', null, v.description) : null,
     h('div', { class: 'tags' }, facList(v).map(x => badge(x.replace(/_/g, ' '), (v.matched_facilities || []).includes(x) ? 'ok' : 'mute'))),
@@ -121,9 +134,9 @@ async function venues(ctx) {
     v.missing_facilities && v.missing_facilities.length ? h('div', { class: 'small warn-text' }, `Not listed: ${v.missing_facilities.join(', ')}`) : null,
     v.restrictions ? h('div', { class: 'small muted' }, `Rules: ${v.restrictions}`) : null,
     v.availability ? h('div', { class: 'small' }, h('b', null, 'Availability: '), v.availability) : null,
-    h('div', null, h('button', { class: 'btn primary sm', 'data-venue': v.venue_id, onclick: () => reserve(v.venue_id, hint) }, 'Reserve This Venue')));
+    h('div', { style: 'margin-top:4px' }, h('button', { type: 'button', class: 'btn primary sm', 'data-venue': v.venue_id, onclick: () => reserve(v.venue_id, hint) }, 'Reserve This Venue')));
   async function loadList() {
-    try { const v = (await api.get('/api/req/venues' + qs({ q: q.value }))).filter(x => x.category !== 'sports'); put(list, v.length ? h('div', { class: 'grid g2' }, v.map(x => card(x))) : h('div', { class: 'empty' }, 'No venues match your search.')); }
+    try { const v = (await api.get('/api/req/venues' + qs({ q: q.value }))).filter(x => x.category !== 'sports'); put(list, v.length ? h('div', { class: 'grid g2' }, v.map(x => card(x))) : emptyState('No venues match your search.', { icon: 'req' })); }
     catch (e) { put(list, errorBox(e)); }
   }
   const go = async () => {
@@ -135,13 +148,16 @@ async function venues(ctx) {
       const busy = (r.excluded || []).filter(x => x.next_free);
       const hint = { expected_attendees: body.attendees, duration_hours: body.duration_hours, ...(body.date ? { booking_date: body.date } : {}), ...(body.start_time ? { start_time: body.start_time } : {}) };
       put(out, r.recommendations.length ? [h('div', { class: 'alert ok' }, r.guidance), h('div', { class: 'grid g2' }, r.recommendations.map(v => card(v, hint))),
-        busy.length ? h('p', { class: 'small muted' }, 'Booked at that time: ' + busy.slice(0, 3).map(x => `${x.name} (free from ${x.next_free})`).join(' · ')) : null]
+        busy.length ? h('p', { class: 'small muted', style: 'margin-top:10px' }, 'Booked at that time: ' + busy.slice(0, 3).map(x => `${x.name} (free from ${x.next_free})`).join(' · ')) : null]
         : h('div', { class: 'alert warn' }, r.guidance));
     } catch (e) { if (e.fields && showFieldErrors(wrap, e.fields)) return; put(out, errorBox(e)); }
   };
-  wrap.append(h('div', { class: 'card' }, h('h2', null, 'Find a venue'),
+  wrap.append(h('div', { class: 'card' },
+    h('div', { class: 'card-head' }, h('h2', null, iconSpan('req', 'card-title-icon accent-req'), 'Find a venue')),
     h('div', { class: 'form-grid' }, field('Describe your event', desc), field('Venue type', typeSel), field('Participants', n), field('Needed facilities', fac), field('Date (optional)', dt), field('Start time (optional)', tm), field('Duration (hours)', dur), field('Step-free access needed', acc)),
-    h('button', { class: 'btn primary', onclick: go }, 'Recommend'), h('div', { style: 'margin-top:12px' }, out)));
+    h('button', { type: 'button', class: 'btn primary', onclick: go }, 'Recommend'), h('div', { style: 'margin-top:14px' }, out)));
   q.addEventListener('input', () => { clearTimeout(q._t); q._t = setTimeout(loadList, 250); });
-  wrap.append(h('div', { class: 'card' }, h('h2', null, 'Campus venues'), q, h('div', { style: 'margin-top:10px' }, list))); loadList(); return wrap;
+  wrap.append(h('div', { class: 'card' },
+    h('div', { class: 'card-head' }, h('h2', null, iconSpan('calendar', 'card-title-icon accent-req'), 'Campus venues')),
+    q, h('div', { style: 'margin-top:14px' }, list))); loadList(); return wrap;
 }

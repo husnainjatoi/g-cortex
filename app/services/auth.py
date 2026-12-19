@@ -266,6 +266,47 @@ def update_user(actor: Actor, user_id: str, *, role: str | None = None, scopes: 
     return get_user(actor, user_id)
 
 
+def delete_user(actor: Actor, user_id: str) -> dict:
+    """Permanently remove a student account (and its student-owned campus records) when the student leaves the institute."""
+    actor.require_scope("super")
+    with db.tx() as cur:
+        cur.execute("SELECT user_id, full_name, role, email FROM users WHERE user_id=%s FOR UPDATE", (user_id,))
+        u = cur.fetchone()
+        if not u:
+            raise NotFound("User not found.")
+        if u["role"] != "student":
+            raise Forbidden("Only student accounts can be deleted here.")
+        # Release any equipment held by the removed student so inventory stays consistent.
+        cur.execute(
+            """UPDATE lab_equipment
+               SET status='available', custodian_id=NULL, checkout_date=NULL, due_date=NULL, purpose=NULL
+               WHERE custodian_id=%s""",
+            (user_id,),
+        )
+        # Remove dependent child records in FK-safe order before deleting the user row.
+        cur.execute("DELETE FROM mess_challans WHERE user_id=%s OR invoice_id IN (SELECT invoice_id FROM mess_invoices WHERE user_id=%s)", (user_id, user_id))
+        cur.execute("DELETE FROM mess_invoice_adjustments WHERE invoice_id IN (SELECT invoice_id FROM mess_invoices WHERE user_id=%s)", (user_id,))
+        cur.execute("DELETE FROM mess_payments WHERE user_id=%s OR invoice_id IN (SELECT invoice_id FROM mess_invoices WHERE user_id=%s)", (user_id, user_id))
+        cur.execute("DELETE FROM mess_invoices WHERE user_id=%s", (user_id,))
+        cur.execute("DELETE FROM mess_deposit_transactions WHERE user_id=%s", (user_id,))
+        cur.execute("DELETE FROM mess_deposit_accounts WHERE user_id=%s", (user_id,))
+        cur.execute("DELETE FROM mess_clearances WHERE user_id=%s", (user_id,))
+        cur.execute("DELETE FROM mess_qr_redemptions WHERE user_id=%s OR issuance_id IN (SELECT issuance_id FROM mess_qr_issuances WHERE user_id=%s)", (user_id, user_id))
+        cur.execute("DELETE FROM mess_qr_issuances WHERE user_id=%s", (user_id,))
+        cur.execute("DELETE FROM mess_out_requests WHERE user_id=%s", (user_id,))
+        cur.execute("DELETE FROM mess_rebates WHERE user_id=%s", (user_id,))
+        cur.execute("DELETE FROM mess_ledger WHERE user_id=%s", (user_id,))
+        cur.execute("DELETE FROM gate_passes WHERE user_id=%s", (user_id,))
+        cur.execute("DELETE FROM enrollments WHERE user_id=%s", (user_id,))
+        cur.execute("DELETE FROM bookings WHERE user_id=%s", (user_id,))
+        cur.execute("DELETE FROM society_requisitions WHERE applicant_id=%s", (user_id,))
+        cur.execute("DELETE FROM equipment_custody_log WHERE user_id=%s", (user_id,))
+        cur.execute("DELETE FROM no_show_records WHERE user_id=%s", (user_id,))
+        cur.execute("DELETE FROM users WHERE user_id=%s", (user_id,))
+        audit.log(cur, actor, "user.delete", "user", user_id, detail={"full_name": u["full_name"], "email": u["email"], "role": u["role"]})
+    return {"ok": True, "user_id": user_id, "message": f"Student {u['full_name']} ({user_id}) has been deleted."}
+
+
 def get_user(actor: Actor, user_id: str) -> dict:
     actor.require_scope("super")
     with db.tx() as cur:

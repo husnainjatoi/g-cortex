@@ -2,7 +2,7 @@ import pytest
 
 from app import db
 from app.services import audit, auth, courses, events, notifications, reports, settings
-from app.services.errors import Forbidden, Unauthenticated, ValidationFailed
+from app.services.errors import Forbidden, NotFound, Unauthenticated, ValidationFailed
 from tests.conftest import PASSWORD
 
 
@@ -157,3 +157,33 @@ def test_reports_are_scope_filtered(actors, at):
         reports.overview(actors["s1"])
     d = reports.student_dashboard(actors["s1"])
     assert d["courses"]["count"] == 1
+
+
+def test_delete_student_requires_super_and_cleans_related_records(actors):
+    auth.create_user(actors["super"], user_id="DEL101", full_name="Removed Student", email="del101@giki.edu.pk", role="student", deposit_received=True)
+    with db.tx() as cur:
+        cur.execute("INSERT INTO mess_ledger (user_id, meal_date, meal_type, status, source) VALUES ('DEL101', CURRENT_DATE, 'lunch', 'consumed', 'turnstile')")
+        cur.execute("INSERT INTO no_show_records (user_id, strikes) VALUES ('DEL101', 1)")
+    with pytest.raises(Forbidden):
+        auth.delete_user(actors["acad"], "DEL101")
+    with pytest.raises(Forbidden):
+        auth.delete_user(actors["s1"], "DEL101")
+    with pytest.raises(Forbidden):
+        auth.delete_user(actors["super"], "FAC001")
+    with pytest.raises(Forbidden):
+        auth.delete_user(actors["super"], "ADMIN01")
+    with pytest.raises(NotFound):
+        auth.delete_user(actors["super"], "NOPE999")
+
+    res = auth.delete_user(actors["super"], "DEL101")
+    assert res["ok"] is True and res["user_id"] == "DEL101"
+    assert db.query_one("SELECT 1 FROM users WHERE user_id='DEL101'") is None
+    assert db.query_one("SELECT 1 FROM student_profiles WHERE user_id='DEL101'") is None
+    assert db.query_one("SELECT 1 FROM mess_ledger WHERE user_id='DEL101'") is None
+    assert db.query_one("SELECT action, entity_id FROM audit_log WHERE action='user.delete' AND entity_id='DEL101'") is not None
+
+
+def test_seeded_students_are_computer_engineering(actors):
+    rows = db.query("SELECT user_id, program FROM student_profiles WHERE user_id IN ('2024405','2024668','2024662') ORDER BY user_id")
+    assert len(rows) == 3
+    assert all(r["program"] == "BS Computer Engineering" for r in rows)
