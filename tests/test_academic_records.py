@@ -267,4 +267,4 @@ def test_migration_013_schema():
     cols = {r["column_name"]: r["column_default"] for r in db.query("SELECT column_name, column_default FROM information_schema.columns WHERE table_name='course_history'")}
     assert "'registrar'" in cols["source"]
     seeded = db.query("SELECT DISTINCT source, term FROM course_history WHERE user_id='2024405'")
-    assert {r["source"] for r in seeded} == {"seed"} and all(r["term"] != "Previous" for r in seeded)
+    assert {r["source"] for r in seeded} <= {"seed", "synthetic"} and seeded and all(r["term"] != "Previous" for r in seeded)

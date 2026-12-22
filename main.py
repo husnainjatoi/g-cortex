@@ -10,9 +10,10 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -60,6 +61,42 @@ app = FastAPI(
     description="Campus management portal and multi-agent AI assistant for GIKI, sharing one authenticated backend.",
     version="2.0.0", docs_url="/docs", redoc_url="/redoc", openapi_url="/openapi.json", lifespan=lifespan,
 )
+class _CacheControlMiddleware:
+    """Pure ASGI middleware (zero BaseHTTPMiddleware stream overhead) setting safe CDN/private cache headers."""
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        path = scope.get("path", "")
+        if path.startswith("/static/"):
+            header_val = b"public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800"
+        elif path.startswith("/api/"):
+            header_val = b"private, no-store"
+        else:
+            header_val = None
+
+        if not header_val:
+            return await self.app(scope, receive, send)
+
+        async def _send(message):
+            if message["type"] == "http.response.start":
+                raw_headers = list(message.get("headers", []))
+                has_cc = any(k.lower() == b"cache-control" for k, _ in raw_headers)
+                if path.startswith("/static/"):
+                    raw_headers = [(k, v) for k, v in raw_headers if k.lower() != b"cache-control"]
+                    raw_headers.append((b"cache-control", header_val))
+                elif not has_cc:
+                    raw_headers.append((b"cache-control", header_val))
+                message = {**message, "headers": raw_headers}
+            await send(message)
+
+        return await self.app(scope, receive, _send)
+
+
+app.add_middleware(GZipMiddleware, minimum_size=500)
+app.add_middleware(_CacheControlMiddleware)
 app.middleware("http")(csrf_guard)
 app.add_exception_handler(ServiceError, service_error_handler)
 app.add_exception_handler(RequestValidationError, api_errors.validation_handler)
@@ -77,7 +114,8 @@ app.include_router(orchestrator_router.router, prefix="/api/orchestrator", tags=
 
 @app.get("/health", tags=["Platform"])
 def health_check():
-    return {"status": "healthy" if db.ping() else "degraded", "service": "g-cortex", "version": "2.0.0", "database": db.ping()}
+    ok = db.ping()
+    return {"status": "healthy" if ok else "degraded", "service": "g-cortex", "version": "2.0.0", "database": ok}
 
 
 @app.get("/api", tags=["Platform"])
@@ -102,4 +140,7 @@ if _STATIC.exists():
     def spa(path: str = ""):
         if path.startswith(("api/", "static/")):
             return JSONResponse(status_code=404, content={"detail": "We couldn't find what you were looking for.", "code": "http_error"})
-        return FileResponse(_STATIC / "index.html")
+        return FileResponse(
+            _STATIC / "index.html",
+            headers={"Cache-Control": "public, max-age=0, s-maxage=60, stale-while-revalidate=86400"},
+        )

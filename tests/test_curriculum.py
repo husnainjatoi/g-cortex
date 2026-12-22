@@ -68,14 +68,17 @@ def drop_2025_source():
 
 @pytest.fixture
 def ingested(actors):
+    from app import standard_curriculum
     text = "<<PAGE 47>>\n" + FCSE + X.AI + "\n" + X.MINOR
     drop_2025_source()
     with db.tx() as cur:
+        cur.execute("UPDATE student_profiles SET program_id=NULL")
         cur.execute("DELETE FROM program_courses"); cur.execute("DELETE FROM academic_programs")
         cur.execute("INSERT INTO knowledge_sources (url, title, doc_type, status, full_text) VALUES (%s,'Undergraduate Prospectus 2025','pdf','active',%s) ON CONFLICT (url) DO UPDATE SET full_text=EXCLUDED.full_text, status='active'", (URL, text))
         cur.execute("INSERT INTO knowledge_sources (url, title, doc_type, status, full_text) VALUES ('https://giki.edu.pk/wp-content/uploads/2021/10/UG_Prospectus_2021.pdf','UG Prospectus 2021','pdf','active','x') ON CONFLICT (url) DO UPDATE SET status='active', superseded_by=NULL")
     yield
     with db.tx() as cur:
+        cur.execute("UPDATE student_profiles SET program_id=NULL")
         cur.execute("DELETE FROM program_courses"); cur.execute("DELETE FROM academic_programs")
         cur.execute("DELETE FROM course_prerequisites WHERE course_code IN (SELECT course_code FROM courses WHERE origin='official')")
         cur.execute("DELETE FROM course_sources"); cur.execute("DELETE FROM course_import_flags")
@@ -83,6 +86,8 @@ def ingested(actors):
     drop_2025_source()
     with db.tx() as cur:
         cur.execute("DELETE FROM degree_minors WHERE minor_name='Management for Engineers'"); cur.execute("UPDATE knowledge_sources SET status='active' WHERE url ~ 'UG_Prospectus_2021'")
+        prog = standard_curriculum.ensure_standard_bsce_plan(cur)
+        cur.execute("UPDATE student_profiles SET program_id=%s WHERE user_id IN ('2024405','2024668','2024662')", (prog["program_id"],))
 
 
 def test_import_builds_catalogue_curriculum_and_versions_and_is_idempotent(actors, ingested):
@@ -123,20 +128,25 @@ def test_import_requires_academic_scope_and_a_stored_document(actors):
 # ── degree progress, demo initialisation, official minors ──
 @pytest.fixture
 def imported(actors, ingested):
+    from app import seed_academic
     curriculum.import_prospectus_2025(actors["acad"])
     yield
     with db.tx() as cur:
         cur.execute("DELETE FROM student_course_progress"); cur.execute("DELETE FROM course_history WHERE source='synthetic'")
-        cur.execute("UPDATE student_profiles SET program_id=NULL, is_demo=FALSE")
+        cur.execute("UPDATE student_profiles SET program_id=NULL, is_demo=FALSE, current_semester=5")
+        cur.execute("DELETE FROM course_history WHERE user_id='2024668' AND course_code IN ('CS101','MT101')")
         cur.execute("DELETE FROM course_history WHERE course_code IN (SELECT course_code FROM courses WHERE origin='official')")
+    seed_academic.seed_bsce_demo_records()
 
 
 def test_demo_initialisation_is_explicit_idempotent_and_marks_synthetic_grades(actors, imported):
     from app.services import courses
     with db.tx() as cur:
+        cur.execute("UPDATE student_profiles SET is_demo=FALSE")
         cur.execute("UPDATE student_profiles SET current_semester=2 WHERE user_id='2024668'")
-        cur.execute("DELETE FROM course_history WHERE user_id='2024668' AND course_code='CS101'")
-        cur.execute("INSERT INTO course_history (user_id, course_code, grade, term) VALUES ('2024668','CS101','A','Fall 2025')")      # a real, graded transcript row
+        cur.execute("DELETE FROM course_history WHERE user_id='2024668'")
+        cur.execute("INSERT INTO course_history (user_id, course_code, grade, term, source) VALUES ('2024668','CS101','A','Fall 2025','registrar')")      # a real, graded transcript row
+        cur.execute("INSERT INTO course_history (user_id, course_code, grade, term, source) VALUES ('2024668','MT101','B','Fall 2025','seed')")           # a seeded transcript row
     from app.services.errors import Forbidden
     with pytest.raises(Forbidden):
         curriculum.init_demo_progress(actors["s2"], ["2024668"], "BSAI")
@@ -160,6 +170,8 @@ def test_demo_initialisation_is_explicit_idempotent_and_marks_synthetic_grades(a
 
 
 def test_degree_progress_what_if_for_another_programme_and_prerequisite_blocking(actors, imported):
+    with db.tx() as cur:
+        cur.execute("DELETE FROM course_history WHERE user_id='2024662' AND course_code IN ('CS101L','CS112L')")
     pr = curriculum.degree_progress(actors["s3"], None, "BSAI")
     assert pr["is_students_own_programme"] is False and pr["credits"]["completed"] > 0          # codes the student already passed count towards the other programme
     by = {c["course_code"]: c for s in pr["semesters"] for c in s["courses"] if c["course_code"]}

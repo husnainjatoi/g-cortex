@@ -3235,3 +3235,28 @@ code.temp-pw {
     color: #FFFFFF;
   }
 }
+
+/* ── Progressive page loading skeletons ────────────────────── */
+@keyframes gc-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.skel {
+  border-radius: 8px;
+  background: linear-gradient(90deg, rgba(148, 163, 184, 0.16) 25%, rgba(148, 163, 184, 0.28) 50%, rgba(148, 163, 184, 0.16) 75%);
+  background-size: 200% 100%;
+  animation: gc-shimmer 1.4s ease-in-out infinite;
+}
+.page-head .skel {
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.12) 25%, rgba(255, 255, 255, 0.22) 50%, rgba(255, 255, 255, 0.12) 75%);
+  background-size: 200% 100%;
+}
+.skel-title { height: 28px; width: 220px; margin-bottom: 10px; }
+.skel-sub { height: 14px; width: 320px; max-width: 75%; }
+.skel-card { display: flex; flex-direction: column; gap: 10px; }
+.skel-line { height: 12px; width: 85%; }
+.skel-line.sm { height: 10px; width: 45%; }
+.skel-val { height: 28px; width: 55%; }
+@media (prefers-reduced-motion: reduce) {
+  .skel { animation: none; }
+}

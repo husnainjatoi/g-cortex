@@ -4,11 +4,17 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
-from app.agents.central_orchestrator import central_orchestrator, session_manager
-from app.agents.central_orchestrator.agent import SUBAGENT_LABELS
+from app.agents.central_orchestrator import get_orchestrator, session_manager
 from app.api.deps import current_actor
 from app.services import pending_actions
 from app.services.actor import Actor
+
+_SUBAGENT_LABELS = {
+    "course_management_subagent": "🎓 Course Management Subagent",
+    "mess_management_subagent": "🍽️ Mess Management Subagent",
+    "requisition_management_subagent": "🏛️ Requisition Management Subagent",
+    "central_orchestrator": "🤖 G-Cortex Central Orchestrator",
+}
 
 router = APIRouter()
 
@@ -35,8 +41,8 @@ class ChatResponse(BaseModel):
 async def send_chat_message(payload: ChatRequest, actor: Actor = Depends(current_actor)):
     clean = payload.message.strip()
     if not clean:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Message cannot be blank.")
-    result = await central_orchestrator.process_query(clean, payload.session_id, actor)
+        raise HTTPException(status_code=400, detail="Message cannot be blank.")
+    result = await get_orchestrator().process_query(clean, payload.session_id, actor)
     return ChatResponse(**result)
 
 
@@ -82,5 +88,6 @@ def list_sessions(actor: Actor = Depends(current_actor)):
 
 @router.get("/status", summary="Assistant status")
 def orchestrator_status(actor: Actor = Depends(current_actor)):
-    return {"orchestrator": "online" if central_orchestrator.client else "model_unavailable",
-            "model": central_orchestrator.model_name, "subagents": [{"id": k, "label": v} for k, v in SUBAGENT_LABELS.items() if k != "central_orchestrator"]}
+    orch = get_orchestrator()
+    return {"orchestrator": "online" if orch.client else "model_unavailable",
+            "model": orch.model_name, "subagents": [{"id": k, "label": v} for k, v in _SUBAGENT_LABELS.items() if k != "central_orchestrator"]}

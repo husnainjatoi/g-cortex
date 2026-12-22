@@ -118,14 +118,18 @@ def login(email: str, password: str, user_agent: str = "") -> tuple[str, Actor, 
 def authenticate(token: str | None) -> Actor:
     if not token:
         raise Unauthenticated("Sign in required.")
-    with db.tx() as cur:
-        cur.execute(
-            """SELECT u.user_id, u.role, u.full_name, u.is_active, u.must_change_password FROM auth_sessions s JOIN users u USING (user_id)
-               WHERE s.token_hash=%s AND NOT s.revoked AND s.expires_at > now()""", (_hash_token(token),))
-        row = cur.fetchone()
-        if not row or not row["is_active"]:
-            raise Unauthenticated("Session expired. Please sign in again.")
-        return Actor(row["user_id"], row["role"], _load_scopes(cur, row["user_id"]), "web", row["full_name"], bool(row["must_change_password"]))
+    row = db.query_one(
+        """SELECT u.user_id, u.role, u.full_name, u.is_active, u.must_change_password,
+                  CASE WHEN u.role='admin'
+                       THEN COALESCE(ARRAY(SELECT sc.scope FROM admin_scopes sc WHERE sc.user_id = u.user_id), '{}')
+                       ELSE '{}'::text[] END AS scopes
+             FROM auth_sessions s JOIN users u USING (user_id)
+            WHERE s.token_hash=%s AND NOT s.revoked AND s.expires_at > now()""",
+        (_hash_token(token),),
+    )
+    if not row or not row["is_active"]:
+        raise Unauthenticated("Session expired. Please sign in again.")
+    return Actor(row["user_id"], row["role"], frozenset(row["scopes"] or ()), "web", row["full_name"], bool(row["must_change_password"]))
 
 
 def logout(token: str | None, actor: Actor | None = None) -> None:
@@ -229,7 +233,7 @@ def set_password(actor: Actor | None, user_id: str, password: str, must_change: 
 
 
 def update_user(actor: Actor, user_id: str, *, role: str | None = None, scopes: list[str] | None = None,
-                is_active: bool | None = None, full_name: str | None = None) -> dict:
+                is_active: bool | None = None, full_name: str | None = None, enrollment_status: str | None = None) -> dict:
     actor.require_scope("super")
     with db.tx() as cur:
         cur.execute("SELECT * FROM users WHERE user_id=%s FOR UPDATE", (user_id,))
@@ -260,9 +264,14 @@ def update_user(actor: Actor, user_id: str, *, role: str | None = None, scopes: 
                 cur.execute("UPDATE auth_sessions SET revoked=TRUE WHERE user_id=%s", (user_id,))
         if full_name:
             cur.execute("UPDATE users SET full_name=%s WHERE user_id=%s", (full_name.strip(), user_id))
+        if enrollment_status is not None and eff_role == "student":
+            if enrollment_status not in ("active", "graduating", "graduated", "withdrawn"):
+                raise ValidationFailed("enrollment_status must be active, graduating, graduated or withdrawn.")
+            cur.execute("""INSERT INTO student_profiles (user_id, enrollment_status) VALUES (%s, %s)
+                           ON CONFLICT (user_id) DO UPDATE SET enrollment_status = EXCLUDED.enrollment_status""", (user_id, enrollment_status))
         if role is not None or scopes is not None:
             cur.execute("UPDATE auth_sessions SET revoked=TRUE WHERE user_id=%s", (user_id,))  # force re-auth with new rights
-        audit.log(cur, actor, "user.update", "user", user_id, detail={"role": role, "scopes": scopes, "is_active": is_active})
+        audit.log(cur, actor, "user.update", "user", user_id, detail={"role": role, "scopes": scopes, "is_active": is_active, "enrollment_status": enrollment_status})
     return get_user(actor, user_id)
 
 
@@ -310,7 +319,10 @@ def delete_user(actor: Actor, user_id: str) -> dict:
 def get_user(actor: Actor, user_id: str) -> dict:
     actor.require_scope("super")
     with db.tx() as cur:
-        cur.execute("SELECT user_id, full_name, role, email, is_active, created_at, (password_hash IS NOT NULL) AS has_password, (date_of_birth IS NOT NULL) AS has_dob, must_change_password FROM users WHERE user_id=%s", (user_id,))
+        cur.execute("""SELECT u.user_id, u.full_name, u.role, u.email, u.is_active, u.created_at,
+                              (u.password_hash IS NOT NULL) AS has_password, (u.date_of_birth IS NOT NULL) AS has_dob, u.must_change_password,
+                              sp.program, sp.enrollment_status, sp.admission_batch
+                         FROM users u LEFT JOIN student_profiles sp USING (user_id) WHERE u.user_id=%s""", (user_id,))
         u = cur.fetchone()
         if not u:
             raise NotFound("User not found.")
@@ -328,8 +340,9 @@ def list_users(actor: Actor, role: str | None = None, q: str | None = None) -> l
     return db.query(
         f"""SELECT u.user_id, u.full_name, u.role, u.email, u.is_active, (u.password_hash IS NOT NULL) AS has_password, (u.date_of_birth IS NOT NULL) AS has_dob, u.must_change_password,
                    CASE WHEN u.password_hash IS NULL THEN 'none' WHEN u.must_change_password THEN 'temporary' ELSE 'personal' END AS credential_state,
-                   COALESCE(string_agg(s.scope, ',' ORDER BY s.scope), '') AS scopes
-            FROM users u LEFT JOIN admin_scopes s USING (user_id)
+                   COALESCE(string_agg(s.scope, ',' ORDER BY s.scope), '') AS scopes,
+                   MAX(sp.enrollment_status) AS enrollment_status
+            FROM users u LEFT JOIN admin_scopes s USING (user_id) LEFT JOIN student_profiles sp USING (user_id)
             {('WHERE ' + ' AND '.join(where)) if where else ''} GROUP BY u.user_id ORDER BY u.role, u.user_id""", params)
 
 

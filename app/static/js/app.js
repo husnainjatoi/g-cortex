@@ -1,6 +1,5 @@
 import { api } from './api.js';
 import { h, clear, toast, put, passwordInput, field, form, ICONS, themeToggleButton } from './ui.js';
-import { createChat } from './chat.js';
 
 const root = document.getElementById('app');
 const S = { user: null };
@@ -38,7 +37,7 @@ const routes = {
 const home = () => ({ student: '#/dashboard', faculty: '#/approvals', admin: '#/admin' }[S.user.role]);
 
 const BELL = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>';
-let content, chatDrawer, bell;
+let content, chatDrawer, bell, lastBellSync = 0, navSeq = 0;
 const setBell = (n) => {
   if (!bell) return;
   const count = Number(n) || 0;
@@ -46,8 +45,31 @@ const setBell = (n) => {
   const label = count ? `Notifications, ${count} unread` : 'Notifications';
   bell.setAttribute('aria-label', label);
   bell.setAttribute('data-tooltip', label);
+  lastBellSync = Date.now();
 };
-export const refresh = () => route();
+export const refresh = () => { api.clearCache(); return route(); };
+
+function pageSkeleton() {
+  return h('div', { class: 'page-root' },
+    h('div', { class: 'page-head' },
+      h('div', { class: 'page-head-inner' },
+        h('div', { class: 'skel skel-title' }),
+        h('div', { class: 'skel skel-sub' }))),
+    h('div', { class: 'page-body' },
+      h('div', { class: 'grid g4', style: 'margin-bottom:18px' },
+        [0, 1, 2, 3].map(() => h('div', { class: 'card skel-card' }, h('div', { class: 'skel skel-line sm' }), h('div', { class: 'skel skel-val' }), h('div', { class: 'skel skel-line' })))),
+      h('div', { class: 'card skel-card', style: 'min-height:140px' },
+        h('div', { class: 'skel skel-line sm' }), h('div', { class: 'skel skel-line' }), h('div', { class: 'skel skel-line' }))));
+}
+
+let prefetched = false;
+function prefetchCommonRoutes(role) {
+  if (prefetched) return;
+  prefetched = true;
+  const list = role === 'student' ? ['/courses', '/mess', '/requisitions'] : role === 'admin' ? ['/admin/mess', '/admin/courses', '/admin/users'] : [];
+  const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 600));
+  idle(() => list.forEach(p => routes[p] && routes[p]().catch(() => {})));
+}
 
 function closeDropdowns() {
   document.querySelectorAll('.dd.open').forEach(d => {
@@ -62,6 +84,7 @@ async function route() {
   if (S.user.must_change_password) return document.getElementById('force-password') ? undefined : renderForcePasswordChange();   // nothing else is reachable until the password is changed
   const path = (location.hash.replace(/^#/, '') || '').split('?')[0];
   if (!routes[path]) { location.hash = home(); return; }
+  const mine = ++navSeq;
   document.body.classList.toggle('on-assistant', path === '/assistant');
   markActive(path);
   const topnav = document.getElementById('topnav');
@@ -71,11 +94,15 @@ async function route() {
     if (mb) mb.setAttribute('aria-expanded', 'false');
   }
   closeDropdowns();
-  clear(content).append(h('div', { class: 'page-loading' }, 'Loading…'));
+  // Defer skeleton briefly (80ms) so warm/cached navigations swap instantaneously with zero flicker
+  const skelTimer = setTimeout(() => { if (mine === navSeq) clear(content).append(pageSkeleton()); }, 80);
   try {
     const mod = await routes[path]();
+    if (mine !== navSeq) { clearTimeout(skelTimer); return; }
     const frag = h('div', { class: 'page-root' });
-    await mod.render(frag, { user: S.user, refresh: route });
+    await mod.render(frag, { user: S.user, refresh: () => { api.clearCache(); return route(); }, syncBell: setBell });
+    clearTimeout(skelTimer);
+    if (mine !== navSeq) return;
     // Separate full-bleed hero page-head from overlapping centered page-body cleanly across all pages
     const first = frag.firstElementChild;
     if (first && first.classList.contains('page-head')) {
@@ -88,14 +115,17 @@ async function route() {
       frag.append(bodyWrap);
     }
     clear(content).append(frag);
+    prefetchCommonRoutes(S.user.role);
   } catch (e) {
+    clearTimeout(skelTimer);
+    if (mine !== navSeq) return;
     clear(content).append(h('div', { class: 'alert bad', role: 'alert' }, e.status === 403 ? 'You do not have permission to view this page.' : e.message));
   }
-  updateBell();
+  if (path === '/notifications' || Date.now() - lastBellSync > 45_000) updateBell();
 }
 
 async function updateBell() {
-  try { const r = await api.get('/api/auth/me'); S.user = { ...S.user, ...r }; setBell(r.unread_notifications); } catch (_) { /* session expired handled on next call */ }
+  try { const r = await api.get('/api/auth/me', { fresh: true }); S.user = { ...S.user, ...r }; setBell(r.unread_notifications); } catch (_) { /* session expired handled on next call */ }
 }
 
 function markActive(path) {
@@ -153,7 +183,12 @@ function layout() {
       h('div', { class: 'who' }, h('b', null, S.user.full_name), h('span', { class: 'small muted tnum' }, S.user.role === 'admin' ? `Administrator · ${S.user.scopes.join(', ')}` : `${S.user.role} · ${S.user.user_id}`)),
       h('a', { href: '#/profile', 'data-href': '#/profile' }, 'Profile & password'),
       h('a', { href: '#/notifications', 'data-href': '#/notifications' }, 'Notifications & activity'),
-      h('button', { type: 'button', class: 'linkbtn signout-btn', onclick: async () => { await api.post('/api/auth/logout').catch(() => {}); S.user = null; sessionStorage.removeItem('gcortex_chat'); location.hash = ''; renderLogin(); } }, 'Sign out')));
+      h('button', { type: 'button', class: 'linkbtn signout-btn', onclick: async () => { await api.post('/api/auth/logout').catch(() => {}); api.clearCache(); S.user = null; sessionStorage.removeItem('gcortex_chat'); location.hash = ''; renderLogin(); } }, 'Sign out')));
+  const openChatDrawer = async () => {
+    if (location.hash === '#/assistant') return;
+    if (!chatDrawer) await mountChat();
+    if (chatDrawer) { chatDrawer.classList.toggle('open'); window.__chat && window.__chat.focus(); }
+  };
   const bar = h('header', { class: 'topnav', id: 'topnav' },
     h('div', { class: 'topnav-inner' },
       h('a', { class: 'brand', href: '#', onclick: (e) => { e.preventDefault(); location.hash = home(); } },
@@ -161,7 +196,7 @@ function layout() {
         h('span', null, 'G-Cortex', h('small', null, 'GIKI Campus Portal'))),
       links,
       h('div', { class: 'topnav-right' },
-        h('button', { type: 'button', class: 'btn sm assistant-btn', onclick: () => { if (location.hash === '#/assistant') return; window.__chatDrawer.classList.toggle('open'); window.__chat.focus(); }, title: 'Ask G-Cortex' }, '✦', h('span', { class: 'lbl' }, ' Ask')),
+        h('button', { type: 'button', class: 'btn sm assistant-btn', onclick: openChatDrawer, title: 'Ask G-Cortex' }, '✦', h('span', { class: 'lbl' }, ' Ask')),
         themeToggleButton('iconbtn theme-btn'),
         bell, profile,
         h('button', { type: 'button', class: 'menu-btn iconbtn', 'aria-label': 'Menu', 'aria-expanded': 'false', onclick: (e) => { const o = bar.classList.toggle('open'); e.currentTarget.setAttribute('aria-expanded', String(o)); } }, '☰'))));
@@ -173,18 +208,33 @@ function layout() {
     document.addEventListener('click', closeDropdowns);
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDropdowns(); });
   }
-  const chat = createChat({ role: S.user.role, onChange: () => route() });
-  chatDrawer = chat.el; window.__chat = chat; window.__chatDrawer = chatDrawer;
+  chatDrawer = null;
+  let mountingChat = null;
+  const mountChat = () => {
+    if (chatDrawer) return Promise.resolve(chatDrawer);
+    if (!mountingChat) {
+      mountingChat = import('./chat.js').then(({ createChat }) => {
+        if (!S.user) return null;
+        const chat = createChat({ role: S.user.role, onChange: () => { api.clearCache(); route(); } });
+        chatDrawer = chat.el; window.__chat = chat; window.__chatDrawer = chatDrawer;
+        root.append(chatDrawer);
+        return chatDrawer;
+      });
+    }
+    return mountingChat;
+  };
   const fab = h('button', {
     type: 'button',
     class: 'chat-fab',
     title: 'Ask G-Cortex',
     'aria-label': 'Open assistant',
-    onclick: () => { chatDrawer.classList.toggle('open'); chat.focus(); },
+    onclick: openChatDrawer,
   },
     h('span', { class: 'chat-fab-label', 'aria-hidden': 'true' }, 'Ask AI Assistant'),
     h('span', { class: 'chat-fab-glyph', 'aria-hidden': 'true' }, '✦'));
-  root.append(chatDrawer, fab);
+  root.append(fab);
+  // Warm chat drawer lazily in background after layout mounts so first click is instant without blocking sign-in
+  setTimeout(() => { if (S.user && !chatDrawer) mountChat().catch(() => {}); }, 200);
 }
 
 function renderLogin() {
@@ -227,7 +277,9 @@ function renderLogin() {
 }
 
 function boot(u) {
+  api.clearCache();
   S.user = u;
+  lastBellSync = Date.now();
   if (u.must_change_password) return renderForcePasswordChange();
   layout();
   if (!location.hash || !routes[location.hash.replace(/^#/, '').split('?')[0]]) location.hash = home(); else route();

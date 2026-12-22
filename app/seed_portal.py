@@ -19,13 +19,14 @@ HISTORY = {
     "2024662": [("CS101", "A"), ("CS102", "A"), ("CS201", "A-"), ("CS232", "B+"), ("CS271", "B"), ("MT101", "B+"), ("MT201", "A-"), ("HU101", "A")],
 }
 INTERESTS = {"2024405": "machine learning, software design", "2024668": "databases, backend, data", "2024662": "embedded, hardware, microcontrollers"}
-SEMESTER = {"2024405": 5, "2024668": 3, "2024662": 7}
+SEMESTER = {"2024405": 5, "2024668": 5, "2024662": 5}
 MEMBERS = [("ACM GIKI Chapter", "2024405", "member"), ("Netronix Networking Society", "2024405", "member"),
            ("ACM GIKI Chapter", "2024662", "office_bearer"), ("IEEE Student Branch", "2024662", "office_bearer"),
            ("IEEE Student Branch", "2024668", "member"), ("GIKI Sports Club", "2024668", "member")]
 
 
 def seed() -> None:
+    from app import standard_curriculum
     with db.tx() as cur:
         cur.execute("INSERT INTO student_profiles (user_id) SELECT user_id FROM users WHERE role='student' ON CONFLICT DO NOTHING")
         # Seeded administrator accounts (e.g. ADMIN01) that pre-date scope-based RBAC receive the 'super' scope once.
@@ -38,16 +39,16 @@ def seed() -> None:
         for code, desc in DESCRIPTIONS.items():
             cur.execute("UPDATE courses SET description=COALESCE(description,%s) WHERE course_code=%s", (desc, code))
         cur.execute("UPDATE courses SET capacity=40 WHERE capacity=60 AND course_code IN ('CS330','CS412')")
-        for uid in HISTORY:
+        for uid in INTERESTS:
             cur.execute("SELECT 1 FROM users WHERE user_id=%s", (uid,))
             if not cur.fetchone():
                 continue
-            for code, grade in HISTORY[uid]:
-                cur.execute("INSERT INTO course_history (user_id, course_code, grade, term, source) VALUES (%s,%s,%s,'Previous','seed') ON CONFLICT DO NOTHING", (uid, code, grade))
             cur.execute("UPDATE student_profiles SET interests=%s, current_semester=%s WHERE user_id=%s AND interests=''", (INTERESTS[uid], SEMESTER[uid], uid))
             cur.execute(
                 """UPDATE student_profiles
                    SET program='BS Computer Engineering',
+                       admission_batch=COALESCE(admission_batch, 'Fall 2024'),
+                       current_semester=5,
                        program_id=COALESCE((SELECT program_id FROM academic_programs WHERE code='BSCE' LIMIT 1), program_id)
                    WHERE user_id=%s""",
                 (uid,),
@@ -64,12 +65,16 @@ def seed() -> None:
     # venues and lab equipment (official facts where documented, otherwise marked synthetic): app.seed_facilities
     from app import seed_facilities
     seed_facilities.seed()
-    # team-authored history rows ('seed') get real-looking terms instead of 'Previous'; their grades are kept
+    # Ensure full BSCE verified course catalog, Fall 2026 offerings, and Priority-2 standard BSCE plan exist
+    standard_curriculum.seed_standard_bsce_all()
+    # Populate clean Fall 2024 - Spring 2026 completed + Fall 2026 in-progress demo records for the 3 BSCE students
     from app import seed_academic
-    from app.services.curriculum import SYSTEM
-    present = [u["user_id"] for u in db.query("SELECT user_id FROM users WHERE user_id = ANY(%s) AND role='student'", (list(HISTORY),))]
+    present = [u["user_id"] for u in db.query("SELECT user_id FROM users WHERE user_id = ANY(%s) AND role='student'", (list(INTERESTS),))]
     if present:
-        seed_academic.assign_synthetic_grades(SYSTEM, present)
+        seed_academic.seed_bsce_demo_records(present, include_enrollments=True)
+    # Seed realistic Oct-Dec 2026 mess attendance, demo meal prices, Oct/Nov expenses, and finalized Nov bills (idempotent)
+    from app import seed_mess_demo
+    seed_mess_demo.seed()
 
 
 if __name__ == "__main__":

@@ -208,9 +208,9 @@ export function tabs(container, items, initial) {
       b.classList.toggle('active', active);
       b.setAttribute('aria-selected', String(active));
     });
-    clear(body).append(h('div', { class: 'muted', style: 'padding:12px 4px' }, 'Loading…'));
-    try { const node = await items.find(i => i.key === key).render(); if (mine === latest) clear(body).append(node); }
-    catch (e) { if (mine === latest) clear(body).append(errorBox(e)); }
+    const loadTimer = setTimeout(() => { if (mine === latest) clear(body).append(h('div', { class: 'muted', style: 'padding:12px 4px' }, 'Loading…')); }, 80);
+    try { const node = await items.find(i => i.key === key).render(); clearTimeout(loadTimer); if (mine === latest) clear(body).append(node); }
+    catch (e) { clearTimeout(loadTimer); if (mine === latest) clear(body).append(errorBox(e)); }
   };
   items.forEach(i => bar.append(h('button', { type: 'button', role: 'tab', 'data-k': i.key, onclick: () => show(i.key) }, i.label)));
   container.append(bar, body);

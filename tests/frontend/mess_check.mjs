@@ -81,37 +81,62 @@ if (scenario === 'qr') {
 }
 
 if (scenario === 'bill') {
-  // Python seeded this month: expenditure PKR 90,000; 2024405: 3 meals on 2 days, 2024668: 1 day, 2024662: none -> 3 student-days, PKR 30,000 per day.
+  // Python seeded meal prices (B 100, L 250, D 200) and monthly expenditure PKR 90,000;
+  // 2024405: 2 lunch + 1 dinner = 3 valid INs (Est. PKR 700), 2024668: 1 breakfast = 1 IN (Est. PKR 100), 2024662: 0 INs.
   await stu.evaluate(() => { location.hash = '#/mess'; });
   await stu.waitForSelector('#bill-amount', { timeout: 15000 }); await sleep(400);
-  const s = await stu.evaluate(() => ({ basis: document.querySelector('#bill-basis').innerText, amount: document.querySelector('#bill-amount').innerText, card: document.querySelector('#bill-card').innerText, status: document.querySelector('#bill-card').dataset.status, att: document.querySelector('#bill-attendance').innerText, page: document.querySelector('.content').innerText }));
-  check('student_amount', s.amount.replace(/\s/g, '').includes('60,000') && s.status === 'estimated', s);
-  check('student_month', /Your estimated bill · \d{4}-\d{2}/i.test(s.card), s.card);
-  check('student_attendance', /Your days in\s*2/i.test(s.att) && /0 breakfast · 2 lunch · 1 dinner/.test(s.att), s.att);
-  check('student_formula', /2 day\(s\) × PKR\s*30,000\/day/.test(s.basis) && !/How this is calculated/.test(s.page), [s.basis, s.page.slice(0, 600)]);
+  const s = await stu.evaluate(() => ({
+    basis: document.querySelector('#bill-basis').innerText,
+    amount: document.querySelector('#bill-amount').innerText,
+    actual: document.querySelector('#actual-bill-amount').innerText,
+    card: document.querySelector('#bill-card').innerText,
+    status: document.querySelector('#bill-card').dataset.status,
+    att: document.querySelector('#bill-attendance').innerText,
+    page: document.querySelector('.content').innerText,
+  }));
+  check('student_estimated_amount', s.amount.replace(/\s/g, '').includes('700') && s.status === 'estimated', s);
+  check('student_actual_hidden_before_finalization', /Pending finalization/i.test(s.actual), s.actual);
+  check('student_month', /Billing summary · \d{4}-\d{2}/i.test(s.page), s.page.slice(0, 500));
+  check('student_attendance', /Total meal INs\s*3/i.test(s.att) && /0 breakfast · 2 lunch · 1 dinner/.test(s.att), s.att);
+  check('student_basis_meal_prices', /3 valid meal IN\(s\) at configured meal prices/i.test(s.basis), s.basis);
   check('student_clean', !TECH.test(s.page), s.page.slice(0, 400));
   check('overflow_student', !(await overflow(stu)));
   await shot(stu, 'bill_student');
+
+  // Regular active student must NOT see Final Mess Clearance in Security deposit tab, and backend returns 403
+  await tab(stu, 'Security deposit'); await sleep(400);
+  const depText = await text(stu);
+  check('no_final_clearance_in_student_ui', !/Final mess clearance|Request final clearance/i.test(depText), depText.slice(0, 500));
+  const clrStatus = await stu.evaluate(() => fetch('/api/mess/me/clearance', { method: 'POST' }).then(r => r.status));
+  check('clearance_endpoint_forbidden_for_regular_student', clrStatus === 403, clrStatus);
 
   const other = await open(process.argv[9] || 'u2024662@giki.edu.pk');
   await other.evaluate(() => { location.hash = '#/mess'; });
   await other.waitForSelector('#bill-amount', { timeout: 15000 }); await sleep(300);
   const o = await other.evaluate(() => ({ amount: document.querySelector('#bill-amount').innerText, status: document.querySelector('#bill-card').dataset.status, card: document.querySelector('#bill-card').innerText }));
-  check('non_participant_no_charge', o.amount === 'No charge' && o.status === 'not_participating' && /no verified meals this month/.test(o.card), o);
+  check('non_participant_no_charge', o.amount === 'No charge' && o.status === 'not_participating', o);
 
   const adm = await open(adminEmail);
   await adm.evaluate(() => { location.hash = '#/admin/mess'; });
-  await adm.waitForFunction(() => [...document.querySelectorAll('.tabs button')].some(t => t.textContent === 'Student estimates'), { timeout: 15000 });
+  await adm.waitForFunction(() => [...document.querySelectorAll('.tabs button')].some(t => t.textContent === 'Meal prices'), { timeout: 15000 });
+  await tab(adm, 'Meal prices'); await sleep(400);
+  const rateVals = await adm.evaluate(() => ({
+    b: document.querySelector('input[name=breakfast]')?.value,
+    l: document.querySelector('input[name=lunch]')?.value,
+    d: document.querySelector('input[name=dinner]')?.value,
+  }));
+  check('admin_meal_prices_loaded_from_db', rateVals.b === '100' && rateVals.l === '250' && rateVals.d === '200', rateVals);
+
   await tab(adm, 'Student estimates');
   await adm.waitForSelector('#estimate-summary', { timeout: 15000 }); await sleep(400);
   const rowText = () => adm.evaluate(() => [...document.querySelectorAll('.content tbody tr')].map(tr => tr.innerText.replace(/\s+/g, ' ')));
   const sum = await adm.evaluate(() => document.querySelector('#estimate-summary').innerText);
-  check('admin_summary', /90,000 ÷ 3 student-days = PKR\s*30,000 per day in/.test(sum), sum);
+  check('admin_summary', /90,000/.test(sum) && /B:.*100/.test(sum) && /L:.*250/.test(sum) && /D:.*200/.test(sum), sum);
   let rows = await rowText();
   const r405 = rows.find(t => t.includes('2024405')) || ''; const r662 = rows.find(t => t.includes('2024662')) || '';
-  check('admin_row_participant', /3 \(B 0 · L 2 · D 1\)/.test(r405) && /60,000/.test(r405) && /estimated/.test(r405), r405);
-  check('admin_row_non_participant', /no charge/.test(r662) && /no verified meals/.test(r662), r662);
-  check('student_admin_agree', r405.replace(/\s/g, '').includes(s.amount.replace(/\s/g, '')), [r405, s.amount]);
+  check('admin_row_participant', /3 \(B 0 · L 2 · D 1\)/.test(r405) && /700/.test(r405) && /estimated/.test(r405), r405);
+  check('admin_row_non_participant', /no charge/.test(r662) && /no valid INs/.test(r662), r662);
+  check('student_admin_agree', r405.replace(/\s/g, '').includes('700'), [r405, s.amount]);
   await adm.evaluate(() => { const x = document.querySelector('select[aria-label="Filter by status"]'); x.value = 'estimated'; x.dispatchEvent(new Event('change', { bubbles: true })); }); await sleep(200);
   rows = await rowText();
   check('admin_filter', rows.length === 2 && rows.every(t => /estimated/.test(t)), rows);
@@ -126,10 +151,27 @@ if (scenario === 'bill') {
   check('overflow_admin', !(await overflow(adm)));
   await adm.evaluate(() => { const i = document.querySelector('input[aria-label="Search students"]'); i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); }); await sleep(200);
   await shot(adm, 'bill_admin');
-  // A month without expenditure: unavailable, never an invented number.
-  await adm.evaluate(() => { const m = document.querySelector('input[name=estimate_month]'); m.value = '2020-01'; m.dispatchEvent(new Event('change', { bubbles: true })); });
-  await adm.waitForFunction(() => /January 2020: estimates are not available yet/.test(document.querySelector('#estimate-summary')?.innerText || ''), { timeout: 10000 }).catch(() => {});
-  check('admin_unavailable_month', /January 2020: estimates are not available yet/.test(await adm.evaluate(() => document.querySelector('#estimate-summary').innerText)));
+
+  // Finalize month from Food expenditure tab -> student sees Actual bill (67,500) & Cost per IN (22,500) separately from Estimate (700)
+  await tab(adm, 'Food expenditure'); await sleep(400);
+  await adm.evaluate(() => {
+    const btn = [...document.querySelectorAll('.content tbody button')].find(b => b.innerText.trim() === 'Finalize month');
+    if (btn) btn.click();
+  });
+  await sleep(500);
+  await adm.evaluate(() => {
+    const btn = [...document.querySelectorAll('.modal footer button')].find(b => /Finalize month/i.test(b.innerText));
+    if (btn) btn.click();
+  });
+  await sleep(1200);
+  await tab(stu, 'My bill'); await sleep(600);
+  const fin = await stu.evaluate(() => ({
+    est: document.querySelector('#bill-amount')?.innerText || '',
+    act: document.querySelector('#actual-bill-amount')?.innerText || '',
+    cpi: document.querySelector('#cost-per-in-card')?.innerText || '',
+    banner: document.querySelector('#billing-status-banner')?.innerText || '',
+  }));
+  check('finalized_actual_bill_visible', fin.act.replace(/\s/g, '').includes('67,500') && fin.est.replace(/\s/g, '').includes('700') && /22,500/.test(fin.cpi), fin);
   out.overflow = false;
 }
 

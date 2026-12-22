@@ -7,7 +7,7 @@ during an administrator-processed final clearance.
 """
 import datetime
 import json
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from app import db
 from . import audit, clock, events, settings
@@ -28,7 +28,7 @@ Q = Decimal("0.01")
 
 
 def _d(v) -> Decimal:
-    return Decimal(str(v or 0)).quantize(Q)
+    return Decimal(str(v or 0)).quantize(Q, rounding=ROUND_HALF_UP)
 
 
 def month_start(value=None) -> datetime.date:
@@ -79,24 +79,27 @@ def current_rates(actor: Actor) -> dict:
 
 
 def _configured(hist, mode, day) -> bool:
-    if mode == "shared_cost":
-        return True                                   # uses recorded food expenditure instead of per-meal rates
     need = ("daily",) if mode == "per_day" else MEALS
     return all(_rate_on(hist, m, day) is not None for m in need)
 
 
-@op("mess.rate_set", "rate", "meal_type")
-def set_rate(actor: Actor, meal_type: str, rate_pkr: float, effective_from: str | None = None) -> dict:
-    actor.require_scope("mess")
+def _validate_rate(meal_type: str, rate_pkr) -> Decimal:
     if meal_type not in (*MEALS, "daily"):
         raise ValidationFailed("meal_type must be breakfast, lunch, dinner or daily.")
     try:
         rate = _d(rate_pkr)
     except Exception:
-        raise ValidationFailed("Rate must be a number.")
+        raise ValidationFailed("Rate must be a valid monetary number.")
     if rate < 0 or rate > 100000:
         raise ValidationFailed("Rate must be between 0 and 100000 PKR.")
-    eff = clock.parse_date(effective_from, "effective_from") if effective_from else clock.today()
+    return rate
+
+
+@op("mess.rate_set", "rate", "meal_type")
+def set_rate(actor: Actor, meal_type: str, rate_pkr: float, effective_from: str | None = None) -> dict:
+    actor.require_scope("mess")
+    rate = _validate_rate(meal_type, rate_pkr)
+    eff = clock.parse_date(effective_from, "effective_from") if effective_from else clock.today().replace(day=1)
     with db.tx() as cur:
         # A rate can never be changed retroactively for a month that already has finalized invoices.
         cur.execute("SELECT 1 FROM mess_invoices WHERE billing_month >= date_trunc('month', %s::date)::date LIMIT 1", (eff,))
@@ -106,6 +109,26 @@ def set_rate(actor: Actor, meal_type: str, rate_pkr: float, effective_from: str 
                        ON CONFLICT (meal_type, effective_from) DO UPDATE SET rate_pkr=EXCLUDED.rate_pkr, set_by=EXCLUDED.set_by, created_at=now()""",
                     (meal_type, rate, eff, actor.user_id))
         audit.log(cur, actor, "mess.rate_set", "rate", meal_type, detail={"rate_pkr": str(rate), "effective_from": str(eff)})
+    return current_rates(actor)
+
+
+@op("mess.rates_bulk_set", "rate", "bulk")
+def set_rates_bulk(actor: Actor, rates: dict[str, float], effective_from: str | None = None) -> dict:
+    """Persist multiple administrator-configured meal prices (e.g. breakfast, lunch, dinner) atomically."""
+    actor.require_scope("mess")
+    if not rates:
+        raise ValidationFailed("Provide at least one meal price to update.")
+    parsed = {m: _validate_rate(m, v) for m, v in rates.items()}
+    eff = clock.parse_date(effective_from, "effective_from") if effective_from else clock.today().replace(day=1)
+    with db.tx() as cur:
+        cur.execute("SELECT 1 FROM mess_invoices WHERE billing_month >= date_trunc('month', %s::date)::date LIMIT 1", (eff,))
+        if cur.fetchone():
+            raise RuleViolation("Invoices are already finalized for that period; rates cannot be changed retroactively. Choose a later effective date.")
+        for meal_type, rate in parsed.items():
+            cur.execute("""INSERT INTO mess_rates (meal_type, rate_pkr, effective_from, set_by) VALUES (%s,%s,%s,%s)
+                           ON CONFLICT (meal_type, effective_from) DO UPDATE SET rate_pkr=EXCLUDED.rate_pkr, set_by=EXCLUDED.set_by, created_at=now()""",
+                        (meal_type, rate, eff, actor.user_id))
+        audit.log(cur, actor, "mess.rates_bulk_set", "rate", "bulk", detail={"rates": {k: str(v) for k, v in parsed.items()}, "effective_from": str(eff)})
     return current_rates(actor)
 
 
@@ -161,6 +184,11 @@ def _invoice(cur, invoice_id=None, *, user_id=None, ms=None) -> dict | None:
     r["balance_pkr"] = float(_d(r["total_pkr"]) - _d(r["paid_pkr"]))
     for k in ("amount_pkr", "adjustments_pkr", "paid_pkr", "pending_pkr"):
         r[k] = float(r[k])
+    for k in ("cost_per_in_pkr", "estimated_amount_pkr"):
+        if r.get(k) is not None:
+            r[k] = float(r[k])
+    if r.get("total_in_count") is None:
+        r["total_in_count"] = int(r.get("meals_breakfast", 0) or 0) + int(r.get("meals_lunch", 0) or 0) + int(r.get("meals_dinner", 0) or 0)
     r["billing_month_label"] = r["billing_month"].strftime("%Y-%m")
     r["overdue"] = bool(r["balance_pkr"] > 0 and r["due_date"] < clock.today())
     return r
@@ -171,8 +199,8 @@ def _outstanding_total(cur, user_id: str) -> float:
     return round(sum(max(0.0, _invoice(cur, r["invoice_id"])["balance_pkr"]) for r in cur.fetchall()), 2)
 
 
-ESTIMATE_DISCLAIMER = ("This is an estimated mess bill: the month's total food expenditure shared among students in proportion to the days each ate in the mess. "
-                       "Your actual monthly bill may differ. This estimate is provided only to help you understand and plan your expected expenses.")
+ESTIMATE_DISCLAIMER = ("This is an estimated mess bill calculated from your recorded valid meal INs and the meal prices configured by the Mess Office. "
+                       "Your finalized actual monthly bill will be calculated at month end from total monthly mess expenses divided by total valid meal INs.")
 
 
 def _month_usage(cur, ms: datetime.date) -> tuple[int, int]:
@@ -183,43 +211,68 @@ def _month_usage(cur, ms: datetime.date) -> tuple[int, int]:
     return r["users"], r["days"]
 
 
+def _month_in_count(cur, ms: datetime.date) -> int:
+    """Total valid meal IN records (`status='consumed'`) across all students for ONE billing month.
+    Duplicate, cancelled, no-show, and rebated records are excluded."""
+    cur.execute("""SELECT COUNT(*) AS n FROM mess_ledger
+                   WHERE status='consumed' AND meal_date BETWEEN %s AND %s""", (ms, _month_end(ms)))
+    return int(cur.fetchone()["n"])
+
+
 def _cost_share(cur, ms: datetime.date) -> dict:
-    """Days-based shared cost for ONE billing month (owner decision 2026-12-12):
-    share = total food expenditure x the student's days in / all students' days in.
-    Without this month's expenditure, the estimate uses the cost per student-day of the most recent earlier month with recorded
-    expenditure (`basis='previous'`). Invoices only ever use the month's own expenditure."""
-    cur.execute("SELECT COALESCE(SUM(amount_pkr),0) AS total, COUNT(*) AS lines, MAX(recorded_at) AS updated_at FROM mess_expenses WHERE period=%s AND status='active'", (ms,))
-    e = cur.fetchone()
+    """Monthly mess expense summary & Cost Per IN for ONE billing month:
+    Cost Per IN = Total Monthly Mess Expenses / Total Monthly Valid IN Count.
+    Also preserves student-day stats for administrative reporting."""
+    cur.execute("""SELECT expense_id, amount_pkr, total_in_count, cost_per_in_pkr, finalized_at, finalized_by, recorded_at
+                     FROM mess_expenses WHERE period=%s AND status='active' LIMIT 1""", (ms,))
+    rec = cur.fetchone()
     users, sdays = _month_usage(cur, ms)
-    total = _d(e["total"])
-    out = {"total_expenditure": total, "expense_entries": e["lines"], "students_using": users, "student_days": sdays, "updated_at": e["updated_at"],
-           "per_day": (total / sdays) if (e["lines"] and sdays) else None, "basis": None, "basis_month": None, "rate": None}
-    if e["lines"]:
-        if sdays:
-            out.update(basis="actual", basis_month=ms.strftime("%Y-%m"), rate=out["per_day"])
-        return out
-    cur.execute("SELECT period, SUM(amount_pkr) AS total FROM mess_expenses WHERE status='active' AND period < %s GROUP BY period ORDER BY period DESC LIMIT 12", (ms,))
-    for r in cur.fetchall():
-        _, d = _month_usage(cur, r["period"])
-        if d:
-            out.update(basis="previous", basis_month=r["period"].strftime("%Y-%m"), rate=_d(r["total"]) / d)
-            break
+    db_ins = _month_in_count(cur, ms)
+    total = _d(rec["amount_pkr"]) if rec else Decimal("0.00")
+    effective_ins = int(rec["total_in_count"]) if (rec and rec["total_in_count"] is not None) else db_ins
+    cost_per_in = (total / Decimal(effective_ins)) if (rec and effective_ins > 0) else None
+    per_day = (total / Decimal(sdays)) if (rec and sdays > 0) else None
+    cur.execute("SELECT COUNT(*) AS n FROM mess_invoices WHERE billing_month=%s", (ms,))
+    invoiced_count = int(cur.fetchone()["n"])
+    is_finalized = bool((rec and rec["finalized_at"] is not None) or invoiced_count > 0)
+    out = {
+        "total_expenditure": total,
+        "expense_entries": 1 if rec else 0,
+        "students_using": users,
+        "student_days": sdays,
+        "db_in_count": db_ins,
+        "total_in_count": effective_ins,
+        "cost_per_in_exact": cost_per_in,
+        "cost_per_in": cost_per_in.quantize(Q, rounding=ROUND_HALF_UP) if cost_per_in is not None else None,
+        "per_day": per_day,
+        "updated_at": rec["recorded_at"] if rec else None,
+        "finalized": is_finalized,
+        "finalized_at": rec["finalized_at"] if rec else None,
+        "finalized_by": rec["finalized_by"] if rec else None,
+        "invoiced_count": invoiced_count,
+        "basis": "actual" if (rec and effective_ins > 0) else None,
+        "basis_month": ms.strftime("%Y-%m") if (rec and effective_ins > 0) else None,
+        "rate": per_day,
+    }
     return out
 
 
-def _share(cost: dict, days: int) -> Decimal | None:
-    if not days or cost["rate"] is None:
-        return None
-    if cost["basis"] == "actual":                     # exact proportional split of the month's own expenditure
-        return (cost["total_expenditure"] * days / cost["student_days"]).quantize(Q)
-    return (cost["rate"] * days).quantize(Q)
-
-
 def _cost_fields(cost: dict) -> dict:
-    return {"total_food_expenditure_pkr": float(cost["total_expenditure"]) if cost["expense_entries"] else None, "expense_entries": cost["expense_entries"],
-            "students_using_mess": cost["students_using"], "student_days_total": cost["student_days"],
-            "cost_per_day_pkr": float(cost["rate"].quantize(Q)) if cost["rate"] is not None else None,
-            "estimate_basis": cost["basis"], "basis_month": cost["basis_month"], "expenditure_updated_at": cost["updated_at"]}
+    return {
+        "total_food_expenditure_pkr": float(cost["total_expenditure"]) if cost["expense_entries"] else None,
+        "expense_entries": cost["expense_entries"],
+        "students_using_mess": cost["students_using"],
+        "student_days_total": cost["student_days"],
+        "total_monthly_in_count": cost["total_in_count"],
+        "db_monthly_in_count": cost["db_in_count"],
+        "cost_per_in_pkr": float(cost["cost_per_in"]) if cost["cost_per_in"] is not None else None,
+        "cost_per_day_pkr": float(cost["per_day"].quantize(Q, rounding=ROUND_HALF_UP)) if cost["per_day"] is not None else None,
+        "finalized": cost["finalized"],
+        "finalized_at": cost["finalized_at"],
+        "estimate_basis": cost["basis"],
+        "basis_month": cost["basis_month"],
+        "expenditure_updated_at": cost["updated_at"],
+    }
 
 
 def month_cost_summary(actor: Actor, month: str | None = None) -> dict:
@@ -232,53 +285,118 @@ def month_cost_summary(actor: Actor, month: str | None = None) -> dict:
 ESTIMATE_STATES = ("estimated", "not_participating", "unavailable", "finalized")
 
 
-def _estimate_state(days: int, cost: dict, inv: dict | None) -> tuple[str, float | None]:
-    """The ONE rule for a student's monthly figure, shared by the student view and the Mess Office listing.
-    finalized: invoiced -> invoice total. not_participating: no verified meals -> nothing to pay (0). estimated: days-based share
-    (this month's expenditure, or the previous month's cost per day while this month's is not recorded). unavailable: no
-    expenditure has ever been recorded, so there is no basis."""
-    if inv:
-        return "finalized", inv["total_pkr"]
-    if days == 0:
-        return "not_participating", 0.0
-    share = _share(cost, days)
-    return ("unavailable", None) if share is None else ("estimated", float(share))
+def _meal_rates_snapshot(hist, ref_day: datetime.date) -> dict[str, float | None]:
+    return {m: (float(r) if (r := _rate_on(hist, m, ref_day)) is not None else None) for m in MEALS}
+
+
+def _estimate_from_meal_prices(rows: list[dict], hist) -> dict:
+    """Dynamic student estimate: Σ (valid meal IN count × administrator-configured meal price)."""
+    if not rows:
+        return {"days_count": 0, "meals": {m: 0 for m in MEALS}, "lines": [], "amount_pkr": Decimal("0.00"), "missing_rates": []}
+    return _price(rows, hist, "per_meal")
 
 
 def estimate_bill(actor: Actor, student_id: str | None = None, month: str | None = None) -> dict:
-    """ESTIMATE for a month (days-based share, see _cost_share), or the finalized invoice once the month is invoiced.
-    An estimate is never a liability and never a bill."""
+    """Student monthly billing view:
+    - Estimated bill: dynamically calculated from the student's valid meal IN records and admin-configured meal prices.
+    - Actual bill: hidden until the administrator finalizes the month's total expenses; once finalized, equals
+      Cost Per IN (Total Monthly Expenses / Total Monthly Valid INs) × Student's Individual Valid IN Count.
+    """
     sid = actor.resolve_student(student_id, "mess")
     ms = month_start(month)
+    me = _month_end(ms)
     with db.tx() as cur:
         mode = settings.get(cur, "mess_billing_mode")
+        hist = _rate_history(cur)
         inv = _invoice(cur, user_id=sid, ms=ms)
         prev = _invoice(cur, user_id=sid, ms=(ms - datetime.timedelta(days=1)).replace(day=1))
         rows = _consumption(cur, sid, ms)
         counts = {m: sum(1 for r in rows if r["meal_type"] == m) for m in MEALS}
         days = len({r["meal_date"] for r in rows})
+        total_ins = len(rows)
+        priced = _estimate_from_meal_prices(rows, hist)
+        est_amount = float(priced["amount_pkr"]) if priced["amount_pkr"] is not None else None
         cost = _cost_share(cur, ms)
-        out = {"student_id": sid, "month": ms.strftime("%Y-%m"), "billing_period": {"month": ms.strftime("%Y-%m"), "start": str(ms), "end": str(_month_end(ms))},
-               "billing_mode": mode, "days_consumed": days, "meals": counts, "outstanding_total_pkr": _outstanding_total(cur, sid), "disclaimer": ESTIMATE_DISCLAIMER,
-               **_cost_fields(cost), "lines": [],
-               "previous_invoice": ({k: prev[k] for k in ("invoice_no", "billing_month_label", "total_pkr", "balance_pkr", "status", "due_date")} if prev else None)}
-        state, amount = _estimate_state(days, cost, inv)
-        out.update(status=state, participating=days > 0, meals_total=len(rows), amount_pkr=amount)
+        is_finalized = bool(inv is not None or cost["finalized"])
+        ref_day = min(clock.today(), me) if ms <= clock.today() else ms
+        meal_rates = _meal_rates_snapshot(hist, ref_day)
+
+        out = {
+            "student_id": sid,
+            "month": ms.strftime("%Y-%m"),
+            "billing_period": {"month": ms.strftime("%Y-%m"), "start": str(ms), "end": str(me)},
+            "billing_mode": mode,
+            "days_consumed": days,
+            "meals": counts,
+            "meals_total": total_ins,
+            "total_in_count": inv["total_in_count"] if inv else total_ins,
+            "participating": total_ins > 0,
+            "meal_rates": meal_rates,
+            "estimate_lines": priced["lines"],
+            "missing_rates": priced["missing_rates"],
+            "estimated_bill_pkr": float(inv["estimated_amount_pkr"]) if (inv and inv.get("estimated_amount_pkr") is not None) else est_amount,
+            "actual_bill_pkr": None,
+            "cost_per_in_pkr": None,
+            "monthly_total_in_count": None,
+            "total_monthly_expenses_pkr": None,
+            "finalized": is_finalized,
+            "billing_status": "finalized" if is_finalized else "estimated",
+            "outstanding_total_pkr": _outstanding_total(cur, sid),
+            "disclaimer": ESTIMATE_DISCLAIMER,
+            "lines": priced["lines"],
+            "previous_invoice": ({k: prev[k] for k in ("invoice_no", "billing_month_label", "total_pkr", "balance_pkr", "status", "due_date")} if prev else None),
+        }
+
         if inv:
-            out.update(kind="finalized", invoice=inv, lines=inv["lines"],
-                       explanation=f"Finalized invoice {inv['invoice_no']} for {out['month']}: PKR {inv['total_pkr']:.2f} (balance PKR {inv['balance_pkr']:.2f}, {inv['status']}). This is the confirmed amount; estimates no longer apply to this month.")
+            # Finalized actual bill — clearly separated from earlier estimate
+            cpi = inv.get("cost_per_in_pkr")
+            if cpi is None and cost["cost_per_in"] is not None:
+                cpi = float(cost["cost_per_in"])
+            out.update(
+                kind="finalized",
+                status="finalized",
+                invoice=inv,
+                actual_bill_pkr=inv["total_pkr"],
+                amount_pkr=inv["total_pkr"],
+                cost_per_in_pkr=cpi,
+                monthly_total_in_count=cost["total_in_count"] if cost["total_in_count"] else None,
+                total_monthly_expenses_pkr=float(cost["total_expenditure"]) if cost["expense_entries"] else None,
+                lines=inv["lines"],
+                explanation=(f"Finalized invoice {inv['invoice_no']} for {out['month']}: PKR {inv['total_pkr']:,.2f} "
+                             f"({out['total_in_count']} meal IN(s)"
+                             + (f" × PKR {cpi:,.2f}/IN" if cpi is not None else "")
+                             + f"; balance PKR {inv['balance_pkr']:,.2f}, {inv['status']})."),
+            )
             return out
+
+        if is_finalized and total_ins == 0:
+            out.update(
+                kind="finalized",
+                status="not_participating",
+                invoice=None,
+                actual_bill_pkr=0.0,
+                amount_pkr=0.0,
+                cost_per_in_pkr=float(cost["cost_per_in"]) if cost["cost_per_in"] is not None else None,
+                monthly_total_in_count=cost["total_in_count"],
+                total_monthly_expenses_pkr=float(cost["total_expenditure"]) if cost["expense_entries"] else None,
+                explanation=f"{out['month']} is finalized. You had 0 valid meal INs, so your actual bill is PKR 0.00.",
+            )
+            return out
+
+        # Open / unfinalized month: NEVER expose actual_bill_pkr or cost_per_in_pkr
         out.update(kind="estimate", invoice=None)
-        if state == "not_participating":
-            out["explanation"] = f"You have no verified meals in {out['month']}, so you have nothing to pay for this month."
-        elif state == "unavailable":
-            out["explanation"] = "The estimate cannot be calculated yet because the Mess Office has not recorded any food expenditure."
+        if total_ins == 0:
+            out.update(status="not_participating", amount_pkr=0.0,
+                       explanation=f"You have no recorded valid meal INs in {out['month']}, so your estimated bill is PKR 0.00.")
+        elif est_amount is None:
+            missing = ", ".join(priced["missing_rates"])
+            out.update(status="unavailable", amount_pkr=None,
+                       explanation=f"Estimated bill is unavailable until the Mess Office configures meal prices for: {missing}.")
         else:
-            rate = out["cost_per_day_pkr"]
-            basis = "this month's food expenditure" if cost["basis"] == "actual" else f"the cost per day in {cost['basis_month']} (this month's expenditure is not recorded yet)"
-            out["lines"] = [{"label": "Your days in", "count": days}, {"label": "Cost per student-day", "rate_pkr": rate}, {"label": "Estimated bill", "amount_pkr": amount}]
-            out["explanation"] = (f"ESTIMATE (not an invoice) for {out['month']}: {days} day(s) in x PKR {rate:,.2f} per day = PKR {amount:,.2f}, based on {basis}. "
-                                  "Your actual monthly bill may differ.")
+            out.update(status="estimated", amount_pkr=est_amount,
+                       explanation=(f"ESTIMATE (not a finalized bill) for {out['month']}: {total_ins} valid meal IN(s) "
+                                    f"(Breakfast: {counts['breakfast']}, Lunch: {counts['lunch']}, Dinner: {counts['dinner']}) "
+                                    f"= PKR {est_amount:,.2f} using administrator-configured meal prices."))
         return out
 
 
@@ -289,12 +407,15 @@ def meals_detail(actor: Actor, student_id: str | None = None, month: str | None 
 
 
 def estimates_overview(actor: Actor, month: str | None = None) -> dict:
-    """Mess Office: every student's figure for one month, from the same rule as the student's own view (_estimate_state).
-    Lists active students plus any inactive student who ate that month."""
+    """Mess Office: every student's estimated and (once finalized) actual monthly bill for one month."""
     actor.require_scope("mess")
     ms = month_start(month)
+    me = _month_end(ms)
     with db.tx() as cur:
         cost = _cost_share(cur, ms)
+        hist = _rate_history(cur)
+        ref_day = min(clock.today(), me) if ms <= clock.today() else ms
+        meal_rates = _meal_rates_snapshot(hist, ref_day)
         cur.execute("""SELECT u.user_id, u.full_name, u.is_active, p.program,
                               COUNT(l.entry_id) AS meals_total, COUNT(DISTINCT l.meal_date) AS days_consumed,
                               COUNT(l.entry_id) FILTER (WHERE l.meal_type='breakfast') AS breakfast,
@@ -305,85 +426,214 @@ def estimates_overview(actor: Actor, month: str | None = None) -> dict:
                        WHERE u.role='student'
                        GROUP BY u.user_id, u.full_name, u.is_active, p.program
                        HAVING u.is_active OR COUNT(l.entry_id) > 0
-                       ORDER BY u.full_name, u.user_id""", (ms, _month_end(ms)))
+                       ORDER BY u.full_name, u.user_id""", (ms, me))
         people = cur.fetchall()
         cur.execute("SELECT invoice_id, user_id FROM mess_invoices WHERE billing_month=%s", (ms,))
         invoices = {r["user_id"]: _invoice(cur, r["invoice_id"]) for r in cur.fetchall()}
+        consumption_by_user: dict[str, list[dict]] = {}
+        cur.execute("""SELECT user_id, meal_date, meal_type FROM mess_ledger
+                       WHERE status='consumed' AND meal_date BETWEEN %s AND %s ORDER BY user_id, meal_date, meal_type""", (ms, me))
+        for lr in cur.fetchall():
+            consumption_by_user.setdefault(lr["user_id"], []).append(dict(lr))
+
     rows, counts = [], {k: 0 for k in ESTIMATE_STATES}
     for r in people:
         inv = invoices.get(r["user_id"])
-        state, amount = _estimate_state(r["days_consumed"], cost, inv)
+        urows = consumption_by_user.get(r["user_id"], [])
+        priced = _estimate_from_meal_prices(urows, hist)
+        est_amt = float(priced["amount_pkr"]) if priced["amount_pkr"] is not None else None
+        if inv:
+            state = "finalized"
+            display_amt = inv["total_pkr"]
+            actual_amt = inv["total_pkr"]
+            est_val = float(inv["estimated_amount_pkr"]) if inv.get("estimated_amount_pkr") is not None else est_amt
+        elif r["meals_total"] == 0:
+            state = "not_participating"
+            display_amt = 0.0
+            actual_amt = 0.0 if cost["finalized"] else None
+            est_val = 0.0
+        elif est_amt is None:
+            state = "unavailable"
+            display_amt = None
+            actual_amt = None
+            est_val = None
+        else:
+            state = "estimated"
+            display_amt = est_amt
+            actual_amt = None
+            est_val = est_amt
         counts[state] += 1
-        rows.append({"student_id": r["user_id"], "registration_no": r["user_id"], "full_name": r["full_name"], "program": r["program"], "is_active": r["is_active"],
-                     "days_consumed": r["days_consumed"], "meals_total": r["meals_total"],
-                     "meals": {"breakfast": r["breakfast"], "lunch": r["lunch"], "dinner": r["dinner"]},
-                     "status": state, "amount_pkr": amount, "invoice_no": inv["invoice_no"] if inv else None})
+        rows.append({
+            "student_id": r["user_id"], "registration_no": r["user_id"], "full_name": r["full_name"],
+            "program": r["program"], "is_active": r["is_active"],
+            "days_consumed": r["days_consumed"], "meals_total": r["meals_total"], "total_in_count": r["meals_total"],
+            "meals": {"breakfast": r["breakfast"], "lunch": r["lunch"], "dinner": r["dinner"]},
+            "status": state, "billing_status": "finalized" if (inv or cost["finalized"]) else "estimated",
+            "estimated_bill_pkr": est_val, "actual_bill_pkr": actual_amt, "amount_pkr": display_amt,
+            "cost_per_in_pkr": (inv.get("cost_per_in_pkr") if inv else (float(cost["cost_per_in"]) if cost["finalized"] and cost["cost_per_in"] is not None else None)),
+            "invoice_no": inv["invoice_no"] if inv else None,
+        })
     return {"month": ms.strftime("%Y-%m"), "label": ms.strftime("%B %Y"), **_cost_fields(cost),
-            "counts": counts, "students": rows, "disclaimer": ESTIMATE_DISCLAIMER}
+            "meal_rates": meal_rates, "counts": counts, "students": rows, "disclaimer": ESTIMATE_DISCLAIMER}
 
 
-# ── Invoices ────────────────────────────────────────────────
+# ── Invoices & Monthly Finalization ─────────────────────────
 
-def _priced(cur, user_id: str, ms: datetime.date, mode, hist) -> dict:
-    """Month charges for one student under the configured billing basis (shared_cost uses the same formula as the estimate)."""
+def _priced(cur, user_id: str, ms: datetime.date, mode, hist, *, cost_override: dict | None = None) -> dict:
+    """Month charges for one student at finalization:
+    - shared_cost / per_in (default): Cost Per IN = Total Monthly Expenses / Total Monthly Valid INs;
+      Actual Bill = Cost Per IN × Student's Individual Valid IN Count.
+    - per_meal / per_day: uses administrator-configured rates when explicitly chosen."""
     rows = _consumption(cur, user_id, ms)
-    if mode != "shared_cost":
-        return _price(rows, hist, mode)
     counts = {m: sum(1 for r in rows if r["meal_type"] == m) for m in MEALS}
     days = len({r["meal_date"] for r in rows})
-    if days == 0:
-        return {"days_count": 0, "meals": counts, "lines": [], "amount_pkr": Decimal(0), "missing_rates": []}
-    c = _cost_share(cur, ms)
-    if c["basis"] != "actual":                         # invoices use the month's own recorded expenditure, never an earlier month's
-        return {"days_count": days, "meals": counts, "lines": [], "amount_pkr": None, "missing_rates": ["food_expenditure"]}
-    share = _share(c, days)
-    return {"days_count": days, "meals": counts, "amount_pkr": share, "missing_rates": [],
-            "lines": [{"label": "Share of food expenditure by days in", "count": days, "rate_pkr": float(c["per_day"].quantize(Q)), "amount_pkr": float(share),
-                       "total_food_expenditure_pkr": float(c["total_expenditure"]), "student_days_total": c["student_days"], "students_using_mess": c["students_using"]}]}
+    total_ins = len(rows)
+    est_priced = _estimate_from_meal_prices(rows, hist)
+    est_snapshot = est_priced["amount_pkr"] if est_priced["amount_pkr"] is not None else None
+
+    if mode in ("per_meal", "per_day"):
+        res = _price(rows, hist, mode)
+        res["total_in_count"] = total_ins
+        res["cost_per_in_pkr"] = None
+        res["estimated_amount_pkr"] = est_snapshot
+        return res
+
+    if total_ins == 0:
+        return {"days_count": 0, "total_in_count": 0, "meals": counts, "lines": [], "amount_pkr": Decimal("0.00"),
+                "cost_per_in_pkr": None, "estimated_amount_pkr": Decimal("0.00"), "missing_rates": []}
+    c = cost_override or _cost_share(cur, ms)
+    if not c["expense_entries"]:
+        return {"days_count": days, "total_in_count": total_ins, "meals": counts, "lines": [], "amount_pkr": None,
+                "cost_per_in_pkr": None, "estimated_amount_pkr": est_snapshot, "missing_rates": ["food_expenditure"]}
+    if c["total_in_count"] <= 0 or c["cost_per_in_exact"] is None:
+        return {"days_count": days, "total_in_count": total_ins, "meals": counts, "lines": [], "amount_pkr": None,
+                "cost_per_in_pkr": None, "estimated_amount_pkr": est_snapshot, "missing_rates": ["zero_in_count"]}
+    actual = (c["cost_per_in_exact"] * Decimal(total_ins)).quantize(Q, rounding=ROUND_HALF_UP)
+    cpi_display = c["cost_per_in"]
+    return {
+        "days_count": days,
+        "total_in_count": total_ins,
+        "meals": counts,
+        "amount_pkr": actual,
+        "cost_per_in_pkr": cpi_display,
+        "estimated_amount_pkr": est_snapshot,
+        "missing_rates": [],
+        "lines": [{
+            "label": "Finalized actual bill (valid meal INs × Cost per IN)",
+            "count": total_ins,
+            "rate_pkr": float(cpi_display),
+            "amount_pkr": float(actual),
+            "total_food_expenditure_pkr": float(c["total_expenditure"]),
+            "total_monthly_in_count": c["total_in_count"],
+            "student_days_total": c["student_days"],
+            "students_using_mess": c["students_using"],
+        }],
+    }
 
 
-def _generate_one(cur, actor, user_id: str, ms: datetime.date, mode, hist, due_days: int) -> dict | None:
-    priced = _priced(cur, user_id, ms, mode, hist)
-    if priced["days_count"] == 0:
+def _generate_one(cur, actor, user_id: str, ms: datetime.date, mode, hist, due_days: int, *, cost_override: dict | None = None) -> dict | None:
+    priced = _priced(cur, user_id, ms, mode, hist, cost_override=cost_override)
+    if priced.get("total_in_count", priced["days_count"]) == 0:
         return None                                    # never bill unconsumed meals
     if priced["missing_rates"] == ["food_expenditure"]:
-        raise RuleViolation("The food expenditure for this month has not been entered yet; enter it before generating invoices.", code="expenses_missing")
+        raise RuleViolation("The monthly mess expenditure for this month has not been entered yet; enter it before finalizing.", code="expenses_missing")
+    if priced["missing_rates"] == ["zero_in_count"]:
+        raise RuleViolation("Cannot finalize monthly billing with zero total valid meal IN records.", code="zero_in_count")
     if priced["missing_rates"]:
         raise RuleViolation(f"Mess rates are not configured for: {', '.join(priced['missing_rates'])}. Configure them before generating invoices.", code="rates_missing")
     cur.execute("""INSERT INTO mess_invoices (invoice_no, user_id, billing_month, days_count, meals_breakfast, meals_lunch, meals_dinner, billing_mode,
-                   lines, amount_pkr, generated_by, due_date) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                   lines, amount_pkr, total_in_count, cost_per_in_pkr, estimated_amount_pkr, generated_by, due_date)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                    ON CONFLICT (user_id, billing_month) DO NOTHING RETURNING invoice_id""",
                 (f"INV-{ms:%Y%m}-{user_id}", user_id, ms, priced["days_count"], priced["meals"]["breakfast"], priced["meals"]["lunch"], priced["meals"]["dinner"],
-                 mode, json.dumps(priced["lines"]), priced["amount_pkr"], getattr(actor, "user_id", "SYSTEM"), clock.today() + datetime.timedelta(days=due_days)))
+                 mode, json.dumps(priced["lines"]), priced["amount_pkr"], priced.get("total_in_count"), priced.get("cost_per_in_pkr"), priced.get("estimated_amount_pkr"),
+                 getattr(actor, "user_id", "SYSTEM"), clock.today() + datetime.timedelta(days=due_days)))
     row = cur.fetchone()
     if not row:
         return None                                    # already invoiced - duplicate generation is a no-op
     inv = _invoice(cur, row["invoice_id"])
-    audit.log(cur, actor, "mess.invoice_generate", "invoice", inv["invoice_no"], detail={"amount_pkr": inv["amount_pkr"], "days": inv["days_count"]})
+    audit.log(cur, actor, "mess.invoice_generate", "invoice", inv["invoice_no"], detail={"amount_pkr": inv["amount_pkr"], "total_in_count": inv["total_in_count"], "cost_per_in_pkr": inv.get("cost_per_in_pkr")})
     events.emit(cur, BILL_INVOICE_GENERATED, {"invoice_no": inv["invoice_no"], "user_id": user_id, "month": ms.strftime("%Y-%m"), "amount_pkr": inv["amount_pkr"], "due_date": str(inv["due_date"])})
     return inv
 
 
 @op("mess.invoices_generate", "invoice", "month")
-def generate_monthly_invoices(actor: Actor | None, month: str | None = None) -> dict:
-    """Generate invoices for a COMPLETED month for every student who consumed meals. Idempotent."""
+def generate_monthly_invoices(actor: Actor | None, month: str | None = None, *, allow_open_month: bool = False) -> dict:
+    """Finalize a billing month and generate immutable actual-bill invoices for every student who had valid meal INs. Idempotent."""
     if actor is not None:
         actor.require_scope("mess")
     ms = month_start(month) if month else (clock.today().replace(day=1) - datetime.timedelta(days=1)).replace(day=1)
-    if _month_end(ms) >= clock.today():
-        raise RuleViolation(f"{ms:%Y-%m} has not finished yet; invoices are generated after month end (use the estimate until then).", code="month_open")
+    if not allow_open_month and _month_end(ms) >= clock.today():
+        raise RuleViolation(f"{ms:%Y-%m} has not finished yet; invoices are generated after month end (or use Finalize Month explicitly).", code="month_open")
     sysactor = actor or Actor("SYSTEM", "admin", frozenset({"super"}), "system", "System")
     created, skipped = [], 0
     with db.tx() as cur:
         mode, hist, due = settings.get(cur, "mess_billing_mode"), _rate_history(cur), settings.get(cur, "mess_invoice_due_days")
+        cost = _cost_share(cur, ms)
+        if mode == "shared_cost":
+            if not cost["expense_entries"]:
+                raise RuleViolation("The monthly mess expenditure for this month has not been entered yet; enter it before finalizing.", code="expenses_missing")
+            if cost["total_in_count"] <= 0:
+                raise RuleViolation("Cannot finalize monthly billing with zero total valid meal IN records.", code="zero_in_count")
         cur.execute("SELECT DISTINCT user_id FROM mess_ledger WHERE status='consumed' AND meal_date BETWEEN %s AND %s ORDER BY 1", (ms, _month_end(ms)))
-        for r in cur.fetchall():
-            inv = _generate_one(cur, sysactor, r["user_id"], ms, mode, hist, due)
+        users_to_bill = [r["user_id"] for r in cur.fetchall()]
+        for uid in users_to_bill:
+            inv = _generate_one(cur, sysactor, uid, ms, mode, hist, due, cost_override=cost)
             if inv:
                 created.append(inv["invoice_no"])
             else:
                 skipped += 1
-    return {"month": ms.strftime("%Y-%m"), "created": len(created), "already_invoiced_or_no_meals": skipped, "invoices": created}
+        if mode == "shared_cost" and cost["expense_entries"]:
+            cur.execute("""UPDATE mess_expenses SET total_in_count=%s, cost_per_in_pkr=%s, finalized_at=COALESCE(finalized_at, now()),
+                           finalized_by=COALESCE(finalized_by, %s) WHERE period=%s AND status='active'""",
+                        (cost["total_in_count"], cost["cost_per_in"], getattr(sysactor, "user_id", "SYSTEM"), ms))
+    return {"month": ms.strftime("%Y-%m"), "created": len(created), "already_invoiced_or_no_meals": skipped, "invoices": created,
+            "total_monthly_in_count": cost["total_in_count"], "cost_per_in_pkr": float(cost["cost_per_in"]) if cost["cost_per_in"] is not None else None}
+
+
+@op("mess.month_finalize", "expense", "month")
+def finalize_month(actor: Actor, month: str, total_in_count: int | None = None) -> dict:
+    """Explicit administrator finalization of a billing month using Total Monthly Mess Expenses / Total Valid Meal IN Count.
+    Once finalized, students see their actual monthly bill separately from their earlier estimate."""
+    actor.require_scope("mess")
+    ms = month_start(month)
+    if total_in_count is not None:
+        if not isinstance(total_in_count, int) or total_in_count < 0:
+            raise ValidationFailed("Total valid meal IN count must be a non-negative integer.")
+        if total_in_count == 0:
+            raise RuleViolation("Cannot finalize monthly billing with zero total valid meal IN records.", code="zero_in_count")
+    with db.tx() as cur:
+        cur.execute("SELECT * FROM mess_expenses WHERE period=%s AND status='active' FOR UPDATE", (ms,))
+        exp = cur.fetchone()
+        if not exp:
+            raise RuleViolation(f"Monthly mess expenses for {ms:%B %Y} must be recorded before finalizing.", code="expenses_missing")
+        if exp["finalized_at"] is not None:
+            raise Conflict(f"{ms:%B %Y} has already been finalized.", code="period_closed")
+        db_ins = _month_in_count(cur, ms)
+        effective_ins = total_in_count if total_in_count is not None else (exp["total_in_count"] if exp["total_in_count"] is not None else db_ins)
+        if effective_ins <= 0:
+            raise RuleViolation("Cannot finalize monthly billing with zero total valid meal IN records.", code="zero_in_count")
+        cpi = (_d(exp["amount_pkr"]) / Decimal(effective_ins)).quantize(Q, rounding=ROUND_HALF_UP)
+        cur.execute("UPDATE mess_expenses SET total_in_count=%s, cost_per_in_pkr=%s WHERE expense_id=%s", (effective_ins, cpi, exp["expense_id"]))
+    # Force shared_cost / Cost-Per-IN finalization regardless of open month end date
+    with db.tx() as cur:
+        hist, due = _rate_history(cur), settings.get(cur, "mess_invoice_due_days")
+        cost = _cost_share(cur, ms)
+        cur.execute("SELECT DISTINCT user_id FROM mess_ledger WHERE status='consumed' AND meal_date BETWEEN %s AND %s ORDER BY 1", (ms, _month_end(ms)))
+        created, skipped = [], 0
+        for r in cur.fetchall():
+            inv = _generate_one(cur, actor, r["user_id"], ms, "shared_cost", hist, due, cost_override=cost)
+            if inv:
+                created.append(inv["invoice_no"])
+            else:
+                skipped += 1
+        cur.execute("UPDATE mess_expenses SET finalized_at=now(), finalized_by=%s, total_in_count=%s, cost_per_in_pkr=%s WHERE period=%s AND status='active'",
+                    (actor.user_id, cost["total_in_count"], cost["cost_per_in"], ms))
+        audit.log(cur, actor, "mess.month_finalize", "expense", ms.strftime("%Y-%m"),
+                  detail={"total_expenses_pkr": str(cost["total_expenditure"]), "total_in_count": cost["total_in_count"], "cost_per_in_pkr": str(cost["cost_per_in"]), "invoices_created": len(created)})
+    return {"ok": True, "month": ms.strftime("%Y-%m"), "total_monthly_expenses_pkr": float(cost["total_expenditure"]),
+            "total_monthly_in_count": cost["total_in_count"], "cost_per_in_pkr": float(cost["cost_per_in"]),
+            "created": len(created), "skipped": skipped, "invoices": created}
 
 
 def my_invoices(actor: Actor, student_id: str | None = None) -> list[dict]:
@@ -694,7 +944,19 @@ def pending_deposit_txns(actor: Actor) -> list[dict]:
     return db.query("""SELECT t.*, u.full_name FROM mess_deposit_transactions t JOIN users u USING (user_id) WHERE t.kind='deposit_payment' AND t.status='pending' ORDER BY t.recorded_at""")
 
 
-# ── Final clearance & settlement ────────────────────────────
+# ── Final clearance & settlement (Graduation / Admin-restricted) ──
+
+def _require_clearance_allowed(cur, actor: Actor, student_id: str) -> None:
+    """Final mess clearance is restricted to graduation/departure workflows and Mess Office administrators.
+    Regular enrolled students cannot preview or request final clearance during normal studies."""
+    if actor.has_scope("mess"):
+        return
+    cur.execute("SELECT enrollment_status FROM student_profiles WHERE user_id=%s", (student_id,))
+    row = cur.fetchone()
+    status = (row["enrollment_status"] if row and row.get("enrollment_status") else "active")
+    if status not in ("graduating", "graduated"):
+        raise Forbidden("Final mess clearance is only available during the official graduation or departure clearance process via the Mess Office.")
+
 
 def _settlement_calc(cur, user_id: str) -> dict:
     s = _deposit_sums(cur, user_id)
@@ -719,6 +981,7 @@ def _settlement_calc(cur, user_id: str) -> dict:
 def clearance_preview(actor: Actor, student_id: str | None = None) -> dict:
     sid = actor.resolve_student(student_id, "mess")
     with db.tx() as cur:
+        _require_clearance_allowed(cur, actor, sid)
         c = _settlement_calc(cur, sid)
         return {"student_id": sid, **{k: (float(v) if isinstance(v, Decimal) else v) for k, v in c.items()}}
 
@@ -727,6 +990,7 @@ def clearance_preview(actor: Actor, student_id: str | None = None) -> dict:
 def request_clearance(actor: Actor, student_id: str | None = None, note: str = "") -> dict:
     sid = actor.resolve_student(student_id, "mess")
     with db.tx() as cur:
+        _require_clearance_allowed(cur, actor, sid)
         cur.execute("SELECT role FROM users WHERE user_id=%s", (sid,))
         u = cur.fetchone()
         if not u or u["role"] != "student":
@@ -871,23 +1135,30 @@ def ensure_all_student_deposits(paid: bool = True) -> int:
     return n
 
 
-# ── Food expenditure ledger (numerator of the shared-cost formula) ──
+# ── Monthly mess expenditure ledger (numerator of the finalized Cost-Per-IN formula) ──
 
 @op("mess.expense_add", "expense", "month")
-def add_expense(actor: Actor, month: str, amount_pkr: float, description: str = "", category: str = "food") -> dict:
-    """Record the TOTAL food expenditure of a billing month. Exactly one active record per month; use correct_expense to change it."""
+def add_expense(actor: Actor, month: str, amount_pkr: float, description: str = "", category: str = "food", total_in_count: int | None = None) -> dict:
+    """Record the TOTAL monthly mess expenditure for a billing month. Exactly one active record per month; use correct_expense to change it."""
     actor.require_scope("mess")
     ms = month_start(month)
     amt = _valid_amount(amount_pkr)
+    if total_in_count is not None and (not isinstance(total_in_count, int) or total_in_count < 0):
+        raise ValidationFailed("Total valid meal IN count must be a non-negative integer.")
     with db.tx() as cur:
         _require_open_period(cur, ms)
         cur.execute("SELECT expense_id FROM mess_expenses WHERE period=%s AND status='active'", (ms,))
         if cur.fetchone():
-            raise Conflict(f"Food expenditure for {ms:%B %Y} has already been recorded. Use a correction (with a reason) to change it; the earlier figure is kept in the history.", code="expense_exists")
-        cur.execute("INSERT INTO mess_expenses (period, category, description, amount_pkr, recorded_by) VALUES (%s,%s,%s,%s,%s) RETURNING expense_id",
-                    (ms, (category or "food")[:60], (description or "")[:200] or None, amt, actor.user_id))
+            raise Conflict(f"Monthly mess expenditure for {ms:%B %Y} has already been recorded. Use a correction (with a reason) to change it; the earlier figure is kept in the history.", code="expense_exists")
+        db_ins = _month_in_count(cur, ms)
+        eff_ins = total_in_count if total_in_count is not None else db_ins
+        cpi = (amt / Decimal(eff_ins)).quantize(Q, rounding=ROUND_HALF_UP) if eff_ins > 0 else None
+        cur.execute("""INSERT INTO mess_expenses (period, category, description, amount_pkr, total_in_count, cost_per_in_pkr, recorded_by)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING expense_id""",
+                    (ms, (category or "food")[:60], (description or "")[:200] or None, amt, total_in_count, cpi, actor.user_id))
         eid = cur.fetchone()["expense_id"]
-        audit.log(cur, actor, "mess.expense_add", "expense", eid, detail={"month": str(ms), "amount_pkr": str(amt), "description": description})
+        audit.log(cur, actor, "mess.expense_add", "expense", eid,
+                  detail={"month": str(ms), "amount_pkr": str(amt), "total_in_count": total_in_count, "description": description})
     return month_cost_summary(actor, ms.strftime("%Y-%m"))
 
 
@@ -895,24 +1166,29 @@ def _valid_amount(amount_pkr):
     try:
         amt = _d(amount_pkr)
     except Exception:
-        raise ValidationFailed("Please enter the amount as a number.")
-    if amt <= 0 or amt > 10_000_000_000:
-        raise ValidationFailed("Please enter an expenditure amount greater than zero.")
+        raise ValidationFailed("Please enter the amount as a valid number.")
+    if amt < 0 or amt > 10_000_000_000:
+        raise ValidationFailed("Monthly mess expenses must be a non-negative amount.")
     return amt
 
 
 def _require_open_period(cur, ms):
     cur.execute("SELECT 1 FROM mess_invoices WHERE billing_month=%s LIMIT 1", (ms,))
     if cur.fetchone():
-        raise RuleViolation(f"Invoices for {ms:%Y-%m} are already finalized, so its food expenditure can no longer be changed.", code="period_closed")
+        raise RuleViolation(f"Billing for {ms:%Y-%m} is already finalized, so its monthly expenses can no longer be edited directly. Use an audited invoice adjustment instead.", code="period_closed")
+    cur.execute("SELECT 1 FROM mess_expenses WHERE period=%s AND status='active' AND finalized_at IS NOT NULL LIMIT 1", (ms,))
+    if cur.fetchone():
+        raise RuleViolation(f"Billing for {ms:%Y-%m} is already finalized.", code="period_closed")
 
 
 @op("mess.expense_correct", "expense", "month")
-def correct_expense(actor: Actor, month: str, amount_pkr: float, reason: str) -> dict:
+def correct_expense(actor: Actor, month: str, amount_pkr: float, reason: str, total_in_count: int | None = None) -> dict:
     """Authorised correction: the active record is kept as 'superseded' and a new active one (with the reason and the correcting user) replaces it."""
     actor.require_scope("mess")
     ms = month_start(month)
     amt = _valid_amount(amount_pkr)
+    if total_in_count is not None and (not isinstance(total_in_count, int) or total_in_count < 0):
+        raise ValidationFailed("Total valid meal IN count must be a non-negative integer.")
     reason = (reason or "").strip()
     if len(reason) < 5:
         raise ValidationFailed("Please explain the reason for the correction (at least 5 characters).")
@@ -921,19 +1197,25 @@ def correct_expense(actor: Actor, month: str, amount_pkr: float, reason: str) ->
         cur.execute("SELECT * FROM mess_expenses WHERE period=%s AND status='active' FOR UPDATE", (ms,))
         old = cur.fetchone()
         if not old:
-            raise NotFound(f"No food expenditure has been recorded for {ms:%B %Y} yet, so there is nothing to correct.")
-        if old["amount_pkr"] == amt:
-            raise ValidationFailed("The corrected amount is the same as the current record.")
+            raise NotFound(f"No monthly mess expenditure has been recorded for {ms:%B %Y} yet, so there is nothing to correct.")
+        new_in_val = total_in_count if total_in_count is not None else old.get("total_in_count")
+        if old["amount_pkr"] == amt and old.get("total_in_count") == new_in_val:
+            raise ValidationFailed("The corrected values are the same as the current record.")
+        db_ins = _month_in_count(cur, ms)
+        eff_ins = new_in_val if new_in_val is not None else db_ins
+        cpi = (amt / Decimal(eff_ins)).quantize(Q, rounding=ROUND_HALF_UP) if eff_ins > 0 else None
         cur.execute("UPDATE mess_expenses SET status='superseded' WHERE expense_id=%s", (old["expense_id"],))
-        cur.execute("""INSERT INTO mess_expenses (period, category, description, amount_pkr, recorded_by, supersedes_id, correction_reason) VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING expense_id""",
-                    (ms, old["category"], old["description"], amt, actor.user_id, old["expense_id"], reason[:300]))
+        cur.execute("""INSERT INTO mess_expenses (period, category, description, amount_pkr, total_in_count, cost_per_in_pkr, recorded_by, supersedes_id, correction_reason)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING expense_id""",
+                    (ms, old["category"], old["description"], amt, new_in_val, cpi, actor.user_id, old["expense_id"], reason[:300]))
         eid = cur.fetchone()["expense_id"]
-        audit.log(cur, actor, "mess.expense_correct", "expense", eid, detail={"month": str(ms), "old_amount_pkr": str(old["amount_pkr"]), "new_amount_pkr": str(amt), "reason": reason})
+        audit.log(cur, actor, "mess.expense_correct", "expense", eid,
+                  detail={"month": str(ms), "old_amount_pkr": str(old["amount_pkr"]), "new_amount_pkr": str(amt), "total_in_count": new_in_val, "reason": reason})
     return month_cost_summary(actor, ms.strftime("%Y-%m"))
 
 
 def monthly_overview(actor: Actor, months: int = 12) -> list[dict]:
-    """One row per recent month: recorded total, verified distinct users (computed by the backend), per-student estimate, record status and who recorded it."""
+    """One row per recent month: recorded expenses, total valid meal INs, Cost Per IN, finalization status and audit trail."""
     actor.require_scope("mess")
     today = clock.today().replace(day=1)
     out = []
@@ -942,16 +1224,35 @@ def monthly_overview(actor: Actor, months: int = 12) -> list[dict]:
             y, m = divmod(today.year * 12 + today.month - 1 - i, 12)
             ms = datetime.date(y, m + 1, 1)
             c = _cost_share(cur, ms)
-            cur.execute("""SELECT e.expense_id, e.recorded_at, e.description, e.correction_reason, u.full_name AS recorded_by_name, e.recorded_by,
+            cur.execute("""SELECT e.expense_id, e.recorded_at, e.description, e.correction_reason, e.total_in_count, e.finalized_at, e.finalized_by,
+                                  u.full_name AS recorded_by_name, e.recorded_by,
                                   (SELECT COUNT(*) FROM mess_expenses x WHERE x.period=e.period AND x.status='superseded') AS revisions
                            FROM mess_expenses e LEFT JOIN users u ON u.user_id=e.recorded_by WHERE e.period=%s AND e.status='active'""", (ms,))
             rec = cur.fetchone()
             cur.execute("SELECT COUNT(*) AS n FROM mess_invoices WHERE billing_month=%s", (ms,))
             invoiced = cur.fetchone()["n"]
-            out.append({"month": ms.strftime("%Y-%m"), "label": ms.strftime("%B %Y"), "total_food_expenditure_pkr": float(c["total_expenditure"]) if rec else None, "students_using_mess": c["students_using"],
-                        "student_days_total": c["student_days"], "cost_per_day_pkr": float(c["per_day"].quantize(Q)) if c["per_day"] is not None else None, "recorded": bool(rec),
-                        "status": "finalized" if invoiced else ("recorded" if rec else "not recorded"), "invoices": invoiced, "recorded_by": rec and rec["recorded_by_name"], "recorded_at": rec and rec["recorded_at"],
-                        "revisions": rec["revisions"] if rec else 0, "description": rec and rec["description"], "correction_reason": rec and rec["correction_reason"]})
+            is_fin = bool((rec and rec["finalized_at"] is not None) or invoiced > 0)
+            out.append({
+                "month": ms.strftime("%Y-%m"), "label": ms.strftime("%B %Y"),
+                "total_food_expenditure_pkr": float(c["total_expenditure"]) if rec else None,
+                "students_using_mess": c["students_using"],
+                "student_days_total": c["student_days"],
+                "total_monthly_in_count": c["total_in_count"],
+                "db_monthly_in_count": c["db_in_count"],
+                "custom_in_count": rec["total_in_count"] if rec else None,
+                "cost_per_in_pkr": float(c["cost_per_in"]) if c["cost_per_in"] is not None else None,
+                "cost_per_day_pkr": float(c["per_day"].quantize(Q, rounding=ROUND_HALF_UP)) if c["per_day"] is not None else None,
+                "recorded": bool(rec),
+                "finalized": is_fin,
+                "finalized_at": rec["finalized_at"] if rec else None,
+                "status": "finalized" if is_fin else ("recorded" if rec else "not recorded"),
+                "invoices": invoiced,
+                "recorded_by": rec and rec["recorded_by_name"],
+                "recorded_at": rec and rec["recorded_at"],
+                "revisions": rec["revisions"] if rec else 0,
+                "description": rec and rec["description"],
+                "correction_reason": rec and rec["correction_reason"],
+            })
     return out
 
 

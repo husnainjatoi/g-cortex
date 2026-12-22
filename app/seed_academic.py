@@ -109,6 +109,127 @@ def assign_synthetic_grades(actor: Actor, student_ids: list[str]) -> dict:
     return {"ok": True, "students": report}
 
 
+def seed_bsce_demo_records(student_ids: list[str] | None = None, *, include_enrollments: bool = True) -> dict:
+    """Populate clean, deterministic illustrative/demo BSCE academic records for the 3 seeded students:
+    - Semesters 1-4 (Fall 2024, Spring 2025, Fall 2025, Spring 2026): Completed with realistic passing grades (`source='synthetic'`).
+    - Semester 5 (Fall 2026): In Progress registrations in `enrollments` (NO final grades or completed GPA).
+
+    Idempotent: never modifies or deletes `source='registrar'` rows and never creates duplicate rows.
+    """
+    from app import standard_curriculum
+
+    targets = student_ids or ["2024405", "2024668", "2024662"]
+    sem1_to_4 = [(sem, code) for (sem, code, *_rest) in standard_curriculum.BSCE_PLAN_ROWS if 1 <= sem <= 4 and code]
+    valid_codes = {code for _, code in sem1_to_4}
+    report = []
+
+    with db.tx() as cur:
+        standard_curriculum.ensure_standard_bsce_plan(cur)
+        cur.execute("SELECT program_id FROM academic_programs WHERE code=%s LIMIT 1", (standard_curriculum.BSCE_CODE,))
+        prog = cur.fetchone()
+        prog_id = prog["program_id"] if prog else None
+        term_now = settings.get(cur, "current_term") or "Fall 2026"
+
+        for sid in targets:
+            cur.execute("SELECT 1 FROM users WHERE user_id=%s AND role='student'", (sid,))
+            if not cur.fetchone():
+                continue
+
+            # Keep profile aligned to BSCE, Fall 2024 batch, Semester 5 (Fall 2026 in progress)
+            cur.execute(
+                """INSERT INTO student_profiles (user_id, program, program_id, current_semester, admission_batch, is_demo)
+                   VALUES (%s, %s, %s, 5, 'Fall 2024', TRUE)
+                   ON CONFLICT (user_id) DO UPDATE
+                     SET program = EXCLUDED.program,
+                         program_id = COALESCE(EXCLUDED.program_id, student_profiles.program_id),
+                         current_semester = 5,
+                         admission_batch = COALESCE(student_profiles.admission_batch, 'Fall 2024'),
+                         is_demo = TRUE""",
+                (sid, standard_curriculum.BSCE_NAME, prog_id),
+            )
+
+            # Remove obsolete/conflicting demo rows outside the clean BSCE Sem 1-4 set (never touches registrar rows!)
+            cur.execute(
+                """DELETE FROM course_history
+                    WHERE user_id=%s
+                      AND source IN ('synthetic', 'seed')
+                      AND NOT (course_code = ANY(%s))""",
+                (sid, list(valid_codes)),
+            )
+
+            inserted = updated = 0
+            for sem, code in sem1_to_4:
+                term_label = standard_curriculum.SEMESTER_TERMS[sem]
+                # Check if a registrar record already exists for this course — never touch it
+                cur.execute(
+                    "SELECT attempt, source, grade, term FROM course_history WHERE user_id=%s AND course_code=%s ORDER BY attempt",
+                    (sid, code),
+                )
+                existing = cur.fetchall()
+                if any(r["source"] == "registrar" for r in existing):
+                    continue
+                grade = synthetic_grade(sid, code, allow_fail=False)
+                if not existing:
+                    cur.execute(
+                        """INSERT INTO course_history (user_id, course_code, grade, term, attempt, source)
+                           VALUES (%s, %s, %s, %s, 1, 'synthetic')
+                           ON CONFLICT (user_id, course_code, attempt) DO NOTHING""",
+                        (sid, code, grade, term_label),
+                    )
+                    inserted += cur.rowcount
+                else:
+                    # Normalize earlier seed/synthetic term to the exact Fall 2024 - Spring 2026 timeline
+                    r0 = existing[0]
+                    if r0["term"] != term_label or r0["source"] != "synthetic" or r0["grade"] in ("F", "W", "P"):
+                        new_grade = grade if r0["grade"] in ("F", "W", "P") else r0["grade"]
+                        cur.execute(
+                            """UPDATE course_history SET term=%s, grade=%s, source='synthetic'
+                                WHERE user_id=%s AND course_code=%s AND attempt=%s""",
+                            (term_label, new_grade, sid, code, r0["attempt"]),
+                        )
+                        updated += cur.rowcount
+
+            # Ensure Semester 5 (Fall 2026) has NO completed grades in course_history (only In Progress enrollments)
+            sem5_codes = [code for (sem, code, *_r) in standard_curriculum.BSCE_PLAN_ROWS if sem == 5 and code]
+            cur.execute(
+                "DELETE FROM course_history WHERE user_id=%s AND source IN ('synthetic', 'seed') AND course_code = ANY(%s)",
+                (sid, sem5_codes),
+            )
+
+            # Seed Fall 2026 In Progress enrollments (idempotent, only if student has no registered courses for term_now yet)
+            enrolled = 0
+            if include_enrollments:
+                cur.execute(
+                    "SELECT COUNT(*) AS n FROM enrollments WHERE user_id=%s AND term=%s AND status='registered'",
+                    (sid, term_now),
+                )
+                if cur.fetchone()["n"] == 0:
+                    for code in standard_curriculum.DEMO_FALL_2026_ENROLLMENTS:
+                        cur.execute(
+                            """INSERT INTO enrollments (user_id, course_code, term, status, channel)
+                               SELECT %s, %s, %s, 'registered', 'web'
+                                WHERE EXISTS (SELECT 1 FROM courses WHERE course_code=%s AND NOT catalog_only AND is_active)
+                                  AND NOT EXISTS (SELECT 1 FROM enrollments WHERE user_id=%s AND course_code=%s AND term=%s AND status='registered')""",
+                            (sid, code, term_now, code, sid, code, term_now),
+                        )
+                        enrolled += cur.rowcount
+
+            # Sync student_course_progress for Semester 5 courses so Degree Plan reflects In Progress cleanly
+            if prog_id:
+                cur.execute("DELETE FROM student_course_progress WHERE user_id=%s", (sid,))
+                cur.execute(
+                    """INSERT INTO student_course_progress (user_id, program_course_id, status, basis)
+                       SELECT %s, id, 'in_progress', 'demo_assumption'
+                         FROM program_courses
+                        WHERE program_id=%s AND semester=5 AND kind='course'
+                       ON CONFLICT DO NOTHING""",
+                    (sid, prog_id),
+                )
+
+            report.append({"student_id": sid, "inserted": inserted, "updated": updated, "enrolled_fall_2026": enrolled})
+    return {"ok": True, "students": report}
+
+
 # ── Synthetic term offerings ────────────────────────────────
 
 DAY_PATTERNS = {1: ["M", "T", "W", "Th", "F"], 2: ["MW", "TTh", "WF", "MTh", "TF"], 3: ["MWF", "TTh", "MW", "WF", "MTh", "TF"], 4: ["MTWTh", "MTWF"]}

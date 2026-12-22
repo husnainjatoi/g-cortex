@@ -148,7 +148,7 @@ def import_prospectus_2025(actor: Actor | None = None) -> dict:
         cur.execute("""DELETE FROM course_import_flags WHERE status='open' AND source_url=%s AND kind IN ('program_variant','prereq_ambiguous','prereq_variant','prereq_unresolved','prereq_mismatch','prereq_cycle','seed_conflict','unparsed_row','credit_total_mismatch')""", (url,))
         parsed = plan_parser.parse_plans(text)
         desc = _descriptions(text)
-        # one-off, idempotent: catalogue rows that came from an official document (not hand-made) may be refreshed by a newer official document
+        # one-off, idempotent: catalogue rows that came from an official or standard document (not hand-made) may be refreshed by a newer official document
         cur.execute("UPDATE courses SET origin='official' WHERE catalog_only AND origin='manual' AND EXISTS (SELECT 1 FROM course_sources s WHERE s.course_code=courses.course_code)")
         # 1. gather every course occurrence across programmes
         occ: dict[str, list[dict]] = {}
@@ -182,15 +182,15 @@ def import_prospectus_2025(actor: Actor | None = None) -> dict:
                 cur.execute("""INSERT INTO courses (course_code, title, credits, category, description, capacity, is_active, catalog_only, department, lecture_hours, lab_hours, origin)
                                VALUES (%s,%s,%s,'core',%s,0,TRUE,TRUE,%s,%s,%s,'official')""", (code, c["title"][:100], c["credits"], d, c["faculty"], c["lec"], c["lab"]))
                 outcome = "imported"; stats["courses_created"] += 1; stats["descriptions_set"] += bool(d)
-            elif ex["origin"] == "official" and ex["catalog_only"]:
+            elif ex["origin"] in ("official", "standard") and ex["catalog_only"]:
                 cur.execute("SELECT * FROM course_sources WHERE course_code=%s", (code,))
                 old = cur.fetchone()
                 if old and old["source_id"] != sid:
                     cur.execute("""INSERT INTO course_source_history (course_code, source_id, source_url, source_title, source_page, official_title, official_credits, official_prereq_text, retrieved_at, superseded_by_url)
                                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""", (code, old["source_id"], old["source_url"], old["source_title"], old["source_page"], old["official_title"], old["official_credits"],
                                                                               old["official_prereq_text"], old["retrieved_at"], url))
-                changed = ex["title"] != c["title"][:100] or ex["credits"] != c["credits"]
-                cur.execute("UPDATE courses SET title=%s, credits=%s, department=COALESCE(%s, department), lecture_hours=COALESCE(%s, lecture_hours), lab_hours=COALESCE(%s, lab_hours), description=COALESCE(%s, description) WHERE course_code=%s",
+                changed = ex["title"] != c["title"][:100] or ex["credits"] != c["credits"] or ex["origin"] != "official"
+                cur.execute("UPDATE courses SET origin='official', title=%s, credits=%s, department=COALESCE(%s, department), lecture_hours=COALESCE(%s, lecture_hours), lab_hours=COALESCE(%s, lab_hours), description=COALESCE(%s, description) WHERE course_code=%s",
                             (c["title"][:100], c["credits"], c["faculty"], c["lec"], c["lab"], d, code))
                 outcome = "imported" if changed or (old and old["source_id"] != sid) else "matched"
                 stats["courses_updated" if changed else "courses_matched"] += 1; stats["descriptions_set"] += bool(d)
@@ -253,9 +253,9 @@ def import_prospectus_2025(actor: Actor | None = None) -> dict:
             mism = plan_parser.check_totals(prog)
             rej = [x for x in parsed["rejected"] if x["program"] == prog["code"]]
             notes = [{"kind": "credit_total_mismatch", **m} for m in mism] + [{"kind": "unparsed_row", **x} for x in rej]
-            cur.execute("""INSERT INTO academic_programs (code, name, faculty, source_id, source_url, source_page, plan_status, retrieved_at, review_notes) VALUES (%s,%s,%s,%s,%s,%s,%s,now(),%s)
+            cur.execute("""INSERT INTO academic_programs (code, name, faculty, source_id, source_url, source_page, plan_status, source_kind, retrieved_at, review_notes) VALUES (%s,%s,%s,%s,%s,%s,%s,'official',now(),%s)
                            ON CONFLICT (code) DO UPDATE SET name=EXCLUDED.name, faculty=EXCLUDED.faculty, source_id=EXCLUDED.source_id, source_url=EXCLUDED.source_url, source_page=EXCLUDED.source_page,
-                           plan_status=EXCLUDED.plan_status, retrieved_at=now(), review_notes=EXCLUDED.review_notes RETURNING program_id""",
+                           plan_status=EXCLUDED.plan_status, source_kind='official', retrieved_at=now(), review_notes=EXCLUDED.review_notes RETURNING program_id""",
                         (prog["code"], prog["name"], prog["faculty"], sid, url, prog["page"], "needs_review" if notes else "parsed", json.dumps(notes, default=str)))
             pid = cur.fetchone()["program_id"]
             for n in notes:
@@ -301,18 +301,30 @@ def import_prospectus_2025(actor: Actor | None = None) -> dict:
 # ═══ Degree-structure queries (planner / what-if / assistant) ═══
 
 def _program(cur, code: str) -> dict:
-    cur.execute("SELECT * FROM academic_programs WHERE code=%s OR lower(name)=lower(%s)", ((code or "").strip(), (code or "").strip()))
+    key = (code or "").strip()
+    cur.execute("SELECT * FROM academic_programs WHERE code=%s OR lower(name)=lower(%s)", (key, key))
     p = cur.fetchone()
+    if not p and key.lower() in ("bsce", "bs computer engineering", "computer engineering", "ce"):
+        from app import standard_curriculum
+        p = standard_curriculum.ensure_standard_bsce_plan(cur)
     if not p:
         raise NotFound(f"Programme '{code}' was not found. Use list_programs to see the available degree programmes.")
     return dict(p)
 
 
 def list_programs() -> list[dict]:
-    rows = db.query("""SELECT p.code, p.name, p.faculty, p.plan_status, p.source_url, p.source_page, p.retrieved_at,
-                              (SELECT COALESCE(json_agg(t.name ORDER BY t.name) FILTER (WHERE t.kind='track'), '[]') FROM program_tracks t WHERE t.program_id=p.program_id) AS tracks,
-                              (SELECT COUNT(*) FROM program_courses c WHERE c.program_id=p.program_id AND c.track_id IS NULL) AS common_rows
-                       FROM academic_programs p WHERE p.status='active' ORDER BY p.faculty, p.name""")
+    def _fetch():
+        return db.query("""SELECT p.code, p.name, p.faculty, p.plan_status, p.source_kind, p.curriculum_batch, p.source_url, p.source_page, p.retrieved_at,
+                                  (SELECT COALESCE(json_agg(t.name ORDER BY t.name) FILTER (WHERE t.kind='track'), '[]') FROM program_tracks t WHERE t.program_id=p.program_id) AS tracks,
+                                  (SELECT COUNT(*) FROM program_courses c WHERE c.program_id=p.program_id AND c.track_id IS NULL) AS common_rows
+                           FROM academic_programs p WHERE p.status='active' ORDER BY p.faculty, p.name""")
+    rows = _fetch()
+    if not rows:
+        # Priority 2 fallback: when official degree plans have not been imported yet, provide the standard BSCE plan automatically.
+        from app import standard_curriculum
+        with db.tx() as cur:
+            standard_curriculum.ensure_standard_bsce_plan(cur)
+        rows = _fetch()
     return rows
 
 
@@ -325,7 +337,7 @@ def _rows(cur, program_id: int, track: str | None) -> tuple[list[dict], list[str
         chosen = names.get((track or "").lower()) or tracks[0]
         if track and (track or "").lower() not in names:
             raise NotFound(f"Track '{track}' does not exist for this programme. Available: {', '.join(t['name'] for t in tracks)}.")
-    cur.execute("""SELECT pc.*, c.catalog_only, c.slot, c.title AS catalogue_title FROM program_courses pc LEFT JOIN courses c ON c.course_code=pc.course_code
+    cur.execute("""SELECT pc.*, c.catalog_only, c.slot, c.lab_slot, c.title AS catalogue_title FROM program_courses pc LEFT JOIN courses c ON c.course_code=pc.course_code
                    WHERE pc.program_id=%s AND (pc.track_id IS NULL OR pc.track_id=%s) ORDER BY pc.semester, pc.kind DESC, pc.course_code NULLS LAST, pc.title""", (program_id, chosen["track_id"] if chosen else 0))
     return [dict(r) for r in cur.fetchall()], [t["name"] for t in tracks], (chosen["name"] if chosen else None)
 
@@ -341,30 +353,40 @@ def get_program(code: str, track: str | None = None) -> dict:
             sems.setdefault(r["semester"], []).append({"course_code": r["course_code"], "title": r["title"], "credit_hours": r["credit_hours"], "lecture_hours": r["lecture_hours"], "lab_hours": r["lab_hours"],
                                                        "prerequisites": r["prereq_text"], "prereq_status": r["prereq_status"], "kind": r["kind"], "lab_of": r["lab_of"], "credit_derived": r["credit_derived"],
                                                        "offered_this_term": bool(r["course_code"] and r["catalog_only"] is False and r["slot"])})
-        return {"code": p["code"], "name": p["name"], "faculty": p["faculty"], "plan_status": p["plan_status"], "review_notes": p["review_notes"], "source_url": p["source_url"], "source_page": p["source_page"],
+        return {"code": p["code"], "name": p["name"], "faculty": p["faculty"], "plan_status": p["plan_status"], "source_kind": p.get("source_kind", "official"),
+                "curriculum_batch": p.get("curriculum_batch"), "review_notes": p["review_notes"], "source_url": p["source_url"], "source_page": p["source_page"],
                 "tracks": tracks, "selected_track": chosen, "track_note": "Semesters 5-8 differ per track; semesters 1-4 are common." if tracks else None,
                 "semesters": [{"semester": k, "credits": sum(x["credit_hours"] for x in v), "courses": v} for k, v in sorted(sems.items())],
                 "total_credits": sum(r["credit_hours"] for r in rows)}
 
 
 def degree_progress(actor: Actor, student_id: str | None = None, program_code: str | None = None, track: str | None = None) -> dict:
-    """Where a student stands in a programme's official curriculum: completed, in progress, eligible, blocked by prerequisites, remaining.
+    """Where a student stands in a programme's curriculum (Priority 1: official imported plan; Priority 2: standard BSCE fallback).
     With `program_code` of another programme this is the what-if for changing programme: passed courses count wherever the same code appears."""
     from . import courses as C
     sid = actor.resolve_student(student_id, "academic")
     with db.tx() as cur:
-        cur.execute("SELECT program, program_id, current_semester, is_demo FROM student_profiles WHERE user_id=%s", (sid,))
+        cur.execute("SELECT program, program_id, current_semester, admission_batch, is_demo FROM student_profiles WHERE user_id=%s", (sid,))
         prof = cur.fetchone() or {}
         if program_code:
             p = _program(cur, program_code)
         elif prof.get("program_id"):
-            cur.execute("SELECT * FROM academic_programs WHERE program_id=%s", (prof["program_id"],)); p = dict(cur.fetchone())
+            cur.execute("SELECT * FROM academic_programs WHERE program_id=%s", (prof["program_id"],))
+            row_p = cur.fetchone()
+            p = dict(row_p) if row_p else None
         else:
-            cur.execute("SELECT * FROM academic_programs WHERE lower(name)=lower(%s)", (prof.get("program") or "",))
-            p = cur.fetchone()
-            if not p:                                   # not an error: the curriculum for this student's programme just has not been imported / set up
+            p = None
+        if not p:
+            prog_name = (prof.get("program") or "").strip()
+            cur.execute("SELECT * FROM academic_programs WHERE lower(name)=lower(%s) OR upper(code)=upper(%s)", (prog_name, prog_name))
+            row_p = cur.fetchone()
+            if not row_p and prog_name.lower() in ("bs computer engineering", "computer engineering", "bsce", "ce"):
+                from app import standard_curriculum
+                row_p = standard_curriculum.ensure_standard_bsce_plan(cur)
+                cur.execute("UPDATE student_profiles SET program_id=%s WHERE user_id=%s AND program_id IS NULL", (row_p["program_id"], sid))
+            if not row_p:
                 return {"student_id": sid, "program": None, "message": "Your degree programme has no imported curriculum yet, so degree progress cannot be shown."}
-            p = dict(p)
+            p = dict(row_p)
         rows, tracks, chosen = _rows(cur, p["program_id"], track)
         passed = C._passed(cur, sid)
         term = C._term(cur)
@@ -387,7 +409,7 @@ def degree_progress(actor: Actor, student_id: str | None = None, program_code: s
                 st = "blocked" if miss else "eligible"
             row = {"program_course_id": r["id"], "course_code": code, "title": r["title"], "credit_hours": r["credit_hours"], "status": st, "kind": r["kind"], "prerequisites": r["prereq_text"],
                    "prereq_status": r["prereq_status"], "missing_prerequisites": [c for c in info["codes"] if c not in passed] if (st == "blocked") else [],
-                   "offered_this_term": bool(code and r["catalog_only"] is False and r["slot"])}
+                   "offered_this_term": bool(code and r["catalog_only"] is False and (r["slot"] or r.get("lab_slot")))}
             if row["offered_this_term"] and st in ("eligible", "blocked") and regs:
                 for reg in regs.values():
                     cf = C.find_conflicts({"course_code": code, "slot": r["slot"], "lab_slot": None}, reg)
@@ -397,10 +419,17 @@ def degree_progress(actor: Actor, student_id: str | None = None, program_code: s
             totals["completed" if st == "completed" else "in_progress" if st == "in_progress" else "remaining"] += r["credit_hours"]
         total = sum(totals.values())
         cur.execute("SELECT status, minor_name FROM degree_minors")
-        return {"student_id": sid, "program": {"code": p["code"], "name": p["name"], "faculty": p["faculty"], "plan_status": p["plan_status"], "source_url": p["source_url"], "source_page": p["source_page"]},
-                "is_students_own_programme": (prof.get("program_id") == p["program_id"]) or (prof.get("program") == p["name"]), "tracks": tracks, "selected_track": chosen,
-                "current_semester": prof.get("current_semester"), "term": term, "credits": {**totals, "total": total},
-                "semesters": [{"semester": k, "courses": v, "credits_completed": sum(x["credit_hours"] for x in v if x["status"] == "completed")} for k, v in sorted(out_sems.items())],
+        is_official = (p.get("source_kind") or "official") == "official" and bool(p.get("source_url"))
+        return {"student_id": sid, "program": {"code": p["code"], "name": p["name"], "faculty": p["faculty"], "plan_status": p["plan_status"],
+                                              "source_kind": "official" if is_official else "standard",
+                                              "curriculum_batch": p.get("curriculum_batch") or prof.get("admission_batch"),
+                                              "source_url": p["source_url"], "source_page": p["source_page"]},
+                "is_students_own_programme": (prof.get("program_id") == p["program_id"]) or ((prof.get("program") or "").lower() == p["name"].lower()), "tracks": tracks, "selected_track": chosen,
+                "current_semester": prof.get("current_semester"), "admission_batch": prof.get("admission_batch"), "term": term, "credits": {**totals, "total": total},
+                "semesters": [{"semester": k, "courses": v,
+                               "credits_total": sum(x["credit_hours"] for x in v),
+                               "credits_completed": sum(x["credit_hours"] for x in v if x["status"] == "completed"),
+                               "credits_in_progress": sum(x["credit_hours"] for x in v if x["status"] == "in_progress")} for k, v in sorted(out_sems.items())],
                 "remaining_courses": [x["course_code"] or x["title"] for v in out_sems.values() for x in v if x["status"] in ("eligible", "blocked", "open_slot")],
                 "timetable_conflicts": conflicts, "demo_assumption": bool(prof.get("is_demo")),
                 "notes": ["Elective slots have no fixed course code; they are completed by choosing an eligible course.",

@@ -3,7 +3,27 @@
   "functions": {
     "main.py": {
       "maxDuration": 300,
-      "excludeFiles": "{tests/**,.pytest_cache/**,CODEX_PROGRESS.md,migrations/ROLLBACK.md}"
+      "excludeFiles": "{tests/**,.pytest_cache/**,presentations/**,.agents/**,CODEX_PROGRESS.md,migrations/ROLLBACK.md}"
     }
-  }
+  },
+  "headers": [
+    {
+      "source": "/static/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800"
+        }
+      ]
+    },
+    {
+      "source": "/api/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "private, no-store"
+        }
+      ]
+    }
+  ]
 }

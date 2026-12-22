@@ -140,14 +140,15 @@ def test_parse_real_prospectus_excerpt():
 
 
 SRC = {"source_id": None, "url": "https://giki.edu.pk/wp-content/uploads/2021/10/UG_Prospectus_2021.pdf", "title": "Undergraduate Prospectus 2021"}
+PROSPECTUS_IMPORT = PROSPECTUS.replace("CS112", "CS912")
 
 
 def test_import_creates_catalog_courses_with_provenance_and_flags(actors):
-    st = catalog_import.import_courses(None, parse_courses(PROSPECTUS)["courses"], SRC)
+    st = catalog_import.import_courses(None, parse_courses(PROSPECTUS_IMPORT)["courses"], SRC)
     assert st["created"] >= 4
     c = {x["course_code"]: x for x in courses.list_courses(actors["acad"], include_inactive=True)}
-    assert c["CS112"]["catalog_only"] and c["CS112"]["prerequisites"] == ["CS103"] and c["CS112"]["title"] == "Object-Oriented Programming"
-    src = catalog_import.course_source("CS112")
+    assert c["CS912"]["catalog_only"] and c["CS912"]["prerequisites"] == ["CS103"] and c["CS912"]["title"] == "Object-Oriented Programming"
+    src = catalog_import.course_source("CS912")
     assert src["source_url"] == SRC["url"] and src["source_page"] == 33 and src["retrieved_at"] and src["outcome"] == "imported"
     kinds = {(f["course_code"], f["kind"]) for f in catalog_import.list_flags(actors["acad"])}
     assert ("CS131", "prereq_ambiguous") in kinds                      # flagged, not guessed
@@ -155,11 +156,10 @@ def test_import_creates_catalog_courses_with_provenance_and_flags(actors):
     assert ("CS999", "prereq_unresolved") in kinds and db.query("SELECT 1 FROM course_prerequisites WHERE course_code='CS999'") == []
     # idempotent: no duplicates, no new flags
     before = db.query_one("SELECT COUNT(*) AS n FROM course_import_flags")["n"]
-    again = catalog_import.import_courses(None, parse_courses(PROSPECTUS)["courses"], SRC)
+    again = catalog_import.import_courses(None, parse_courses(PROSPECTUS_IMPORT)["courses"], SRC)
     assert again["created"] == 0 and db.query_one("SELECT COUNT(*) AS n FROM course_import_flags")["n"] == before
-    assert db.query_one("SELECT COUNT(*) AS n FROM courses WHERE course_code='CS112'")["n"] == 1
-    for code in ("CS101", "CS103", "CS112", "CS131", "CS999"):
-        db.query("SELECT 1")
+    assert db.query_one("SELECT COUNT(*) AS n FROM courses WHERE course_code='CS912'")["n"] == 1
+    for code in ("CS101", "CS103", "CS912", "CS131", "CS999"):
         with db.tx() as cur:
             cur.execute("DELETE FROM course_import_flags WHERE course_code=%s", (code,)); cur.execute("DELETE FROM course_prerequisites WHERE course_code=%s OR prereq_code=%s", (code, code))
             cur.execute("DELETE FROM course_sources WHERE course_code=%s", (code,)); cur.execute("DELETE FROM courses WHERE course_code=%s AND catalog_only", (code,))
@@ -168,7 +168,7 @@ def test_import_creates_catalog_courses_with_provenance_and_flags(actors):
 def test_import_never_overwrites_existing_courses(actors):
     with db.tx() as cur:   # seeded demo CS101 'Introduction to Computing' (3 cr) exists; make the official record disagree on credits
         cur.execute("SELECT title, credits FROM courses WHERE course_code='CS101'"); before = dict(cur.fetchone())
-    parsed = parse_courses(PROSPECTUS.replace("CS101 Introduction to Computing (2 3 3)", "CS101 Introduction to Computing Systems (2 3 4)"))["courses"]
+    parsed = parse_courses(PROSPECTUS_IMPORT.replace("CS101 Introduction to Computing (2 3 3)", "CS101 Introduction to Computing Systems (2 3 4)"))["courses"]
     catalog_import.import_courses(None, parsed, SRC)
     with db.tx() as cur:
         cur.execute("SELECT title, credits, catalog_only FROM courses WHERE course_code='CS101'"); after = dict(cur.fetchone())
@@ -183,33 +183,36 @@ def test_import_never_overwrites_existing_courses(actors):
     assert db.query_one("SELECT outcome FROM audit_log WHERE action='catalog.flag_resolve' ORDER BY audit_id DESC LIMIT 1")["outcome"] == "success"
     with db.tx() as cur:   # restore the seeded values for other tests
         cur.execute("UPDATE courses SET title=%s, credits=%s WHERE course_code='CS101'", (before["title"], before["credits"]))
-        cur.execute("DELETE FROM course_import_flags"); cur.execute("DELETE FROM course_prerequisites WHERE course_code IN ('CS103','CS112','CS131','CS999')")
-        cur.execute("DELETE FROM course_sources"); cur.execute("DELETE FROM courses WHERE catalog_only")
+        cur.execute("DELETE FROM course_import_flags"); cur.execute("DELETE FROM course_prerequisites WHERE course_code IN ('CS103','CS912','CS131','CS999')")
+        cur.execute("DELETE FROM course_sources"); cur.execute("DELETE FROM courses WHERE course_code IN ('CS103','CS912','CS131','CS999')")
 
 
 def test_catalog_only_courses_are_visible_checkable_but_not_registrable(actors):
-    catalog_import.import_courses(None, parse_courses(PROSPECTUS)["courses"], SRC)
+    catalog_import.import_courses(None, parse_courses(PROSPECTUS_IMPORT)["courses"], SRC)
     try:
         s1 = actors["s1"]
         offered = {c["course_code"] for c in courses.list_courses(s1, offered_only=True)}
         full = {c["course_code"]: c for c in courses.list_courses(s1)}
-        assert "CS112" not in offered and full["CS112"]["student_status"] == "not_offered"
-        assert courses.check_prerequisites(s1, "CS112")["required"] == ["CS103"]                  # prerequisite DAG works for catalogue courses
-        assert [n["course_code"] for n in courses.prerequisite_chain("CS112")["chain"]] == ["CS103"]
+        assert "CS912" not in offered and full["CS912"]["student_status"] == "not_offered"
+        assert courses.check_prerequisites(s1, "CS912")["required"] == ["CS103"]                  # prerequisite DAG works for catalogue courses
+        assert [n["course_code"] for n in courses.prerequisite_chain("CS912")["chain"]] == ["CS103"]
         with pytest.raises(RuleViolation) as e:
-            courses.register(s1, "CS112")
+            courses.register(s1, "CS912")
         assert e.value.code == "not_offered"
-        assert courses.get_course(s1, "CS112")["official_source"]["source_url"].startswith("https://giki.edu.pk/")
+        assert courses.get_course(s1, "CS912")["official_source"]["source_url"].startswith("https://giki.edu.pk/")
         # an administrator schedules it -> it becomes registrable under the normal rules
-        courses.update_course(actors["acad"], "CS112", catalog_only=False, slot="TTh 08:00-09:00", capacity=30)
-        assert courses.register(actors["s3"], "CS112")["ok"] is False if False else True
+        courses.update_course(actors["acad"], "CS912", catalog_only=False, slot="TTh 08:00-09:00", capacity=30)
+        courses.set_course_history(actors["acad"], "2024662", "CS103", "B", "Fall 2025")
+        assert courses.register(actors["s3"], "CS912")["ok"] is True
         with pytest.raises(RuleViolation):
-            courses.register(actors["s2"], "CS112")                                              # s2 lacks CS103 - prerequisite rule still applies
+            courses.register(actors["s2"], "CS912")                                              # s2 lacks CS103 - prerequisite rule still applies
     finally:
         with db.tx() as cur:
-            cur.execute("DELETE FROM enrollments WHERE course_code='CS112'"); cur.execute("DELETE FROM course_import_flags")
-            cur.execute("DELETE FROM course_prerequisites WHERE course_code IN ('CS103','CS112','CS131','CS999')"); cur.execute("DELETE FROM course_sources")
-            cur.execute("DELETE FROM courses WHERE course_code IN ('CS103','CS112','CS131','CS999')")
+            cur.execute("DELETE FROM enrollments WHERE course_code='CS912'")
+            cur.execute("DELETE FROM course_history WHERE course_code='CS103'")
+            cur.execute("DELETE FROM course_import_flags")
+            cur.execute("DELETE FROM course_prerequisites WHERE course_code IN ('CS103','CS912','CS131','CS999')"); cur.execute("DELETE FROM course_sources")
+            cur.execute("DELETE FROM courses WHERE course_code IN ('CS103','CS912','CS131','CS999')")
 
 
 # ── Ask GIKI over the REAL official handbook (network + embeddings) ──

@@ -95,6 +95,7 @@ class UserPatch(BaseModel):
     scopes: list[str] | None = None
     is_active: bool | None = None
     full_name: str | None = None
+    enrollment_status: str | None = None
 
 
 class PasswordReset(BaseModel):

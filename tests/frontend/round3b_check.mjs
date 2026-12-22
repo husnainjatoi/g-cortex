@@ -72,7 +72,7 @@ if (scenario === 'admin_society_denied') {
 
 if (scenario === 'admin_mess') {
   await go('#/admin/mess');
-  check('expenditure_tab_first', /Record monthly food expenditure/.test(await text('.content')));
+  check('expenditure_tab_first', /Record monthly mess expenses/.test(await text('.content')));
   const month = X.month;
   await setVal('.content [name=month]', month); await setVal('.content [name=amount_pkr]', ''); await clickText('.content button', 'Record expenditure'); await sleep(800);
   const e1 = await p.evaluate(() => [...document.querySelectorAll('.field-error')].map(e => e.innerText).join(' | ')) + ' ' + await toastText();
@@ -82,7 +82,7 @@ if (scenario === 'admin_mess') {
   const row = await rowText(X.label);
   check('recorded_row', !!row && /3,000,000/.test(row) && /recorded/.test(row), row);
   check('denominator_from_backend', new RegExp(`\\b${X.users}\\b`).test(row || ''), row);
-  check('per_student_from_backend', (row || '').includes(X.per_student), row);
+  check('per_in_from_backend', (row || '').includes(X.per_student), row);
   await setVal('.content [name=month]', month); await setVal('.content [name=amount_pkr]', '1000'); await clickText('.content button', 'Record expenditure'); await sleep(900);
   const dup = await toastText(); check('duplicate_blocked_friendly', /already been recorded/.test(dup) && !TECH.test(dup), dup);
   await rowClick(X.label, 'Correct');
@@ -100,12 +100,12 @@ if (scenario === 'student_mess') {
   await go('#/mess');
   const dis = await text('#estimate-disclaimer');
   check('disclaimer_exact', dis.includes(X.disclaimer), dis);
-  check('says_estimate_not_invoice', /estimate/i.test(dis) && /not an invoice/i.test(dis));
+  check('says_estimate_not_finalized', /estimate/i.test(dis) && /not a finalized bill/i.test(dis));
   check('estimate_amount', (await text('#bill-amount')).includes(X.estimate), await text('#bill-amount'));
-  const body = await text('.content');
-  check('calculation_visible', /\d+ day\(s\) × PKR\s*[\d,]+\/day/.test(await text('#bill-basis')) && !/How this is calculated/.test(body), await text('#bill-basis'));   // days in × cost per day, no long explanation
+  check('actual_pending_before_finalization', /Pending finalization/i.test(await text('#actual-bill-amount')), await text('#actual-bill-amount'));
+  check('calculation_visible', /valid meal IN\(s\) at configured meal prices/i.test(await text('#bill-basis')), await text('#bill-basis'));
   await setVal('.content input[type=month]', X.empty_month); await clickText('.content button', 'Show this month'); await sleep(900);
-  check('no_number_invented', /^(No charge|Not available yet)$/.test((await text('#bill-amount')).trim()), await text('.content'));   // no days in that month: never a made-up amount
+  check('no_number_invented', /^(No charge|Prices not configured)$/.test((await text('#bill-amount')).trim()), await text('.content'));
   await clickText('.tabs button', 'Invoices & payments');
   const inv = await text('.content');
   check('invoice_number_shown', inv.includes(X.invoice_no), X.invoice_no);
@@ -117,6 +117,7 @@ if (scenario === 'student_mess') {
   const dep = await text('.content');
   check('deposit_15000', /15,000/.test(dep) && /paid/i.test(dep) && /refundable balance/i.test(dep), dep.slice(0, 900));
   check('deposit_separate_note', /not prepaid credit|never (deducted|used)/i.test(dep), dep.slice(0, 900));
+  check('no_final_clearance_for_regular_student', !/Final mess clearance|Request final clearance/i.test(dep), dep.slice(0, 900));
   await clickText('.tabs button', 'Meal attendance');
   check('attendance_rows', (await p.evaluate(() => document.querySelectorAll('.content tbody tr').length)) >= 3 && /lunch/.test(await text('.content')));
 }
@@ -126,7 +127,7 @@ if (scenario === 'student_planner') {
   check('own_programme_selected', (await p.evaluate(() => document.querySelector('#degree-programme').selectedOptions[0].textContent)) === X.own_programme);
   const t = await text('.content');
   check('shows_semesters_and_status', /Semester 1/.test(t) && /completed/.test(t) && /in progress/.test(t) && !TECH.test(t), t.slice(0, 900));
-  check('demo_assumption_disclosed', /not entered by the registrar; this is not an official transcript/.test(t));
+  check('no_demo_or_ambiguity_disclaimers', !/not entered by the registrar|not an official transcript|could not be read unambiguously/i.test(t), t.slice(0, 500));
   const planLink = await p.evaluate(() => { const a = [...document.querySelectorAll('.content a')].find(x => x.textContent === 'Degree plan in the prospectus'); return a ? a.href : ''; });
   check('source_cited', /giki\.edu\.pk/.test(planLink) && /#page=\d+/.test(planLink) && !/retrieved/i.test(t), planLink);   // linked to the exact page, no retrieval text
   await p.select('#degree-programme', X.other_code); await sleep(1400);

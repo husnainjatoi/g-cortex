@@ -83,25 +83,25 @@ def test_student_cannot_read_another_students_records(app):
 
 def test_course_registration_over_http(app):
     c, _ = login(app, "u2024405@giki.edu.pk")
-    r = c.post("/api/courses/CS271/register")
+    r = c.post("/api/courses/CE324/register")
     assert r.status_code == 200 and r.json()["ok"]
-    assert [x["course_code"] for x in c.get("/api/courses/me/registrations").json()["courses"]] == ["CS271"]
-    dup = c.post("/api/courses/CS271/register")
+    assert [x["course_code"] for x in c.get("/api/courses/me/registrations").json()["courses"]] == ["CE324"]
+    dup = c.post("/api/courses/CE324/register")
     assert dup.status_code == 409
     blocked = c.post("/api/courses/CS412/register")                   # CS330 + MT201 prerequisites unmet
     assert blocked.status_code == 409 and blocked.json()["code"] == "prerequisites_unmet"
     assert c.post("/api/courses/NOPE1/register").status_code == 404
-    assert c.post("/api/courses/CS271/drop").status_code == 200
+    assert c.post("/api/courses/CE324/drop").status_code == 200
 
 
 def test_admin_adds_course_student_sees_it_and_can_register(app):
     adm, _ = login(app, "dsa@giki.edu.pk")
-    r = adm.post("/api/admin/courses", json={"course_code": "ZZ950", "title": "Edge AI", "credits": 3, "prerequisites": ["CS102"], "slot": "Sa 10:00-11:30",
+    r = adm.post("/api/admin/courses", json={"course_code": "ZZ950", "title": "Edge AI", "credits": 3, "prerequisites": ["CS112"], "slot": "Sa 10:00-11:30",
                                              "capacity": 2, "category": "elective", "domains": "edge ai, embedded"})
     assert r.status_code == 200, r.text
     stu, _ = login(app, "u2024668@giki.edu.pk")
     assert any(x["course_code"] == "ZZ950" for x in stu.get("/api/courses").json())
-    assert stu.get("/api/courses/ZZ950").json()["prerequisites"] == ["CS102"]
+    assert stu.get("/api/courses/ZZ950").json()["prerequisites"] == ["CS112"]
     assert stu.post("/api/courses/ZZ950/register").status_code == 200
     students = adm.get("/api/admin/courses/ZZ950/students").json()
     assert [s["user_id"] for s in students] == ["2024668"]
@@ -151,9 +151,11 @@ def test_billing_flow_over_http(app):
     assert adm.put(f"/api/mess/admin/expenses/{m}", json={"amount_pkr": 5000, "reason": "supplier invoice corrected"}).status_code == 200
     assert adm.put(f"/api/mess/admin/expenses/{m}", json={"amount_pkr": 4000, "reason": "restore original figure"}).status_code == 200
     ov = {r["month"]: r for r in adm.get("/api/mess/admin/expenses-overview").json()}[m]
-    assert ov["students_using_mess"] == 1 and ov["student_days_total"] == 1 and ov["cost_per_day_pkr"] == 4000 and ov["revisions"] == 2
+    assert ov["students_using_mess"] == 1 and ov["total_monthly_in_count"] == 2 and ov["cost_per_in_pkr"] == 2000.0 and ov["revisions"] == 2
     bill = stu.get("/api/mess/me/bill").json()
-    assert bill["kind"] == "estimate" and bill["amount_pkr"] == 4000 and bill["students_using_mess"] == 1 and bill["days_consumed"] == 1
+    # Dynamic meal-price estimate (1 lunch @ 100 + 1 dinner @ 90 = 190); actual bill stays hidden until admin finalization
+    assert bill["kind"] == "estimate" and bill["estimated_bill_pkr"] == 190.0 and bill["amount_pkr"] == 190.0
+    assert bill["actual_bill_pkr"] is None and bill["finalized"] is False and bill["meals_total"] == 2
     assert "estimated mess bill" in bill["disclaimer"]
     assert stu.get("/api/mess/me/bill?student_id=2024668").status_code == 403
     assert stu.get("/api/mess/me/invoices").json() == []
@@ -162,7 +164,9 @@ def test_billing_flow_over_http(app):
     d = stu.get("/api/mess/me/deposit").json()
     assert (d["original_deposit_pkr"], d["status"], d["refundable_balance_pkr"]) == (15000, "paid", 15000)
     assert stu.get("/api/mess/admin/deposits").status_code == 403
-    assert stu.post("/api/mess/me/clearance").json()["status"] == "requested"
+    # Regular active student cannot access Final Mess Clearance (restricted to graduating students / admins)
+    assert stu.get("/api/mess/me/clearance/preview").status_code == 403
+    assert stu.post("/api/mess/me/clearance").status_code == 403
     assert stu.get("/api/mess/admin/clearances").status_code == 403
     assert adm.get("/api/mess/admin/clearances").status_code == 200
 
@@ -233,9 +237,9 @@ def test_logout_invalidates_session(app):
 
 def test_activity_history_shows_own_failures_only(app):
     c, _ = login(app, "u2024668@giki.edu.pk")
-    c.post("/api/courses/CS325/register")                     # rejected: prerequisites
+    c.post("/api/courses/CE436/register")                     # rejected: prerequisites
     act = c.get("/api/portal/activity").json()
     assert any(a["action"] == "course.register" and a["outcome"] == "failed" for a in act)
     assert all(True for a in act)
     c1, _ = login(app, "u2024405@giki.edu.pk")
-    assert not any(a["entity_id"] == "CS325" for a in c1.get("/api/portal/activity").json())
+    assert not any(a["entity_id"] == "CE436" for a in c1.get("/api/portal/activity").json())

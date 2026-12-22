@@ -36,11 +36,13 @@ def billing_month(actors):
     import datetime
     from app.services import billing
     today = datetime.date.today()
+    for meal, price in (("breakfast", 100), ("lunch", 250), ("dinner", 200)):
+        billing.set_rate(actors["mess"], meal, price, "2026-01-01")
     billing.add_expense(actors["mess"], today.strftime("%Y-%m"), 90_000, "food")
     d1, d2 = today.replace(day=1), today.replace(day=2) if today.day >= 2 else today.replace(day=1)
     with db.tx() as cur:
         for uid, day, meal in (("2024405", d1, "lunch"), ("2024405", d1, "dinner"), ("2024405", d2, "lunch"), ("2024668", d1, "breakfast")):
-            cur.execute("INSERT INTO mess_ledger (user_id, meal_date, meal_type, status, source) VALUES (%s,%s,%s,'consumed','turnstile')", (uid, day, meal))
+            cur.execute("INSERT INTO mess_ledger (user_id, meal_date, meal_type, status, source) VALUES (%s,%s,%s,'consumed','turnstile') ON CONFLICT DO NOTHING", (uid, day, meal))
     return today.strftime("%Y-%m")
 
 

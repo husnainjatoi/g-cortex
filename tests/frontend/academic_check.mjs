@@ -50,9 +50,9 @@ await shot('timetable');
 await tab('Academic record', () => /CGPA/.test(document.querySelector('.content').innerText));
 const rec = await p.evaluate(() => document.querySelector('.content').innerText);
 check('record_cgpa_card', /CGPA\s+\d\.\d\d/.test(rec), rec.slice(0, 200));
-check('record_terms', /Fall 2025/.test(rec) && /Spring 2026/.test(rec) && /GPA \d\.\d\d · \d+ credits/.test(rec), rec);
+check('record_terms', /Fall 2025/.test(rec) && /Spring 2026/.test(rec) && /Semester GPA \d\.\d\d/.test(rec) && /\d+ credits/.test(rec), rec);
 check('record_repeat_and_scale', /repeated/.test(rec) && /latest attempt/.test(rec) && !/\bP\b.*Demo assumption|Demo assumption/.test(rec), rec);
-check('record_unofficial_note', /not an official transcript/.test(rec), rec.slice(-300));
+check('record_disclaimers_cleaned', !/Illustrative demo record/i.test(rec) && !/illustrative demonstration record/i.test(rec), rec.slice(-300));
 check('record_clean', !TECH.test(rec), rec);
 await shot('record');
 

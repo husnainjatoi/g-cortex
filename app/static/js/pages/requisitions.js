@@ -116,7 +116,7 @@ async function create(ctx) {
 async function venues(ctx) {
   const wrap = h('div'); const out = h('div'); const all = await api.get('/api/req/venues');
   const cats = [...new Set(all.filter(v => v.category !== 'sports').map(v => v.category))];
-  const desc = h('input', { name: 'description', placeholder: 'e.g. “hackathon with live demos and a projector”' });
+  const desc = h('input', { name: 'description', placeholder: 'e.g. “hackathon with live presentations and a projector”' });
   const typeSel = select([['', 'Any type'], ...cats.map(c => [c, c.replace('_', ' ')])], '', { name: 'venue_type' });
   const n = h('input', { name: 'attendees', type: 'number', min: 1, value: 50 }); const fac = h('input', { name: 'facilities', placeholder: 'projector, stage…' });
   const dt = h('input', { name: 'date', type: 'date' }); const tm = h('input', { name: 'start_time', type: 'time' });

@@ -1,9 +1,12 @@
 import { api } from '../api.js';
 import { h, statCard, badge, fmtDate, fmtDateTime, money, table, pageHead, actionLink, progressBar, progressRing, strikeDots, iconSpan } from '../ui.js';
 
-export async function render(root, { user }) {
-  const d = await api.get('/api/portal/dashboard');
-  const deg = await api.get('/api/courses/me/degree-progress').catch(() => null);
+export async function render(root, { user, syncBell }) {
+  const [d, deg] = await Promise.all([
+    api.get('/api/portal/dashboard'),
+    api.get('/api/courses/me/degree-progress').catch(() => null),
+  ]);
+  if (syncBell && d.unread_notifications != null) syncBell(d.unread_notifications);
   root.append(pageHead(`Welcome, ${user.full_name.split(' ')[0]}`, `${d.courses.term} · your campus at a glance`));
   if (d.courses.has_conflicts) {
     root.append(h('div', { class: 'alert warn' }, '⚠ Your registered courses have a timetable clash. ', h('a', { href: '#/courses' }, 'Review your timetable')));
@@ -70,7 +73,7 @@ export async function render(root, { user }) {
         ? [
           h('p', { style: 'margin-bottom:10px' }, h('b', null, deg.program.name), ` · semester ${deg.current_semester}`),
           progressBar(degPct, { tooltip: `${deg.credits.completed} of ${deg.credits.total} credit hours completed` }),
-          h('p', { class: 'small muted tnum', style: 'margin-top:10px' }, `${deg.credits.completed} of ${deg.credits.total} credit hours completed · ${deg.credits.in_progress} in progress${deg.demo_assumption ? ' · unofficial record' : ''}`),
+          h('p', { class: 'small muted tnum', style: 'margin-top:10px' }, `${deg.credits.completed} of ${deg.credits.total} credit hours completed · ${deg.credits.in_progress} in progress`),
           h('div', { class: 'card-actions-foot' }, actionLink('#/courses', 'Open degree plan', { accent: 'courses' })),
         ]
         : h('p', { class: 'muted' }, 'Your degree programme is not set up yet.')),
@@ -83,18 +86,26 @@ export async function render(root, { user }) {
     h('div', null, h('b', null, 'Tip: '), 'press the ✦ button to ask the assistant to do any of this for you — it uses the same rules as these pages.')));
 }
 
-// Estimated vs finalized: an estimate is a projection (food cost shared by days in); a finalized invoice is the confirmed, payable amount.
+// Estimated vs finalized: estimated uses recorded valid meal INs × admin-configured meal prices; finalized uses Cost Per IN × student's valid meal INs.
 function messBillCard(b) {
-  const fin = b.kind === 'finalized' && b.invoice;
-  const status = fin ? b.invoice.status : null;
+  const fin = Boolean(b.finalized || (b.kind === 'finalized' && b.invoice));
+  const inCount = Number(b.total_in_count ?? b.meals_total ?? 0);
+  const status = fin && b.invoice ? b.invoice.status : null;
   const sub = fin
-    ? h('div', { class: 's' }, badge(status, { unpaid: 'warn', partial: 'info', paid: 'ok' }[status], 'Finalized monthly invoice status'), ` · balance ${money(b.invoice.balance_pkr)}${b.invoice.due_date ? ' · due ' + fmtDate(b.invoice.due_date) : ''}`)
-    : h('div', { class: 's' }, badge('estimate', 'info', 'Projected from current month food expenditure and your days in'), b.amount_pkr == null ? ' not available yet' : b.status === 'not_participating' ? ' · no verified meals' : ` · ${b.days_consumed} day(s) in`);
+    ? h('div', { class: 's' },
+        badge(status || 'finalized', { unpaid: 'warn', partial: 'info', paid: 'ok' }[status] || 'ok', 'Finalized actual monthly mess bill'),
+        b.cost_per_in_pkr != null ? ` · ${inCount} IN × ${money(b.cost_per_in_pkr)}` : ` · ${inCount} meal IN(s)`)
+    : h('div', { class: 's' },
+        badge('estimated', 'info', 'Calculated from recorded valid meal INs and configured meal prices'),
+        b.estimated_bill_pkr == null ? ' · meal prices not set yet' : inCount === 0 ? ' · 0 meal INs' : ` · ${inCount} valid meal IN(s)`);
+  const displayVal = fin
+    ? (b.actual_bill_pkr != null ? money(b.actual_bill_pkr) : 'No charge')
+    : (b.estimated_bill_pkr == null ? '—' : inCount === 0 ? 'No charge' : money(b.estimated_bill_pkr));
   return h('div', { class: 'card stat interactive', id: 'mess-bill-card', 'data-accent': 'mess' },
     h('div', { class: 'stat-top' },
-      h('div', { class: 'l' }, fin ? `Mess invoice · ${b.month}` : `Estimated mess bill · ${b.month}`),
+      h('div', { class: 'l' }, fin ? `Actual mess bill · ${b.month}` : `Estimated mess bill · ${b.month}`),
       iconSpan('mess')),
-    h('div', { class: 'v' }, b.amount_pkr == null ? '—' : b.status === 'not_participating' ? 'No charge' : money(b.amount_pkr)),
+    h('div', { class: 'v' }, displayVal),
     sub,
     h('div', { class: 'stat-footer' }, actionLink('#/mess', 'View more', { accent: 'mess' })));
 }

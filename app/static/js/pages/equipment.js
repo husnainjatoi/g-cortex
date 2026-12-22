@@ -21,14 +21,13 @@ function ret(r, ctx) {
 }
 
 async function inventory(ctx) {
-  const sum = await api.get('/api/req/equipment/summary');
+  const [sum, initialRows] = await Promise.all([api.get('/api/req/equipment/summary'), api.get('/api/req/equipment?status=available')]);
   const wrap = h('div'); const out = h('div'); const count = h('div', { class: 'small muted tnum', style: 'margin:0 0 12px' });
   const q = h('input', { type: 'search', placeholder: 'Search item, model, barcode or lab…', 'aria-label': 'Search equipment' });
   const cat = select([['', 'All categories'], ...sum.categories.map(c => [c.category, `${c.category} (${c.available} available)`])], '', { 'aria-label': 'Filter by category' });
   const lab = select([['', 'All labs'], ...sum.labs.map(l => [l, l])], '', { 'aria-label': 'Filter by lab' });
   const st = select([['available', 'Available now'], ['', 'Any status'], ['in_custody', 'Borrowed'], ['under_repair', 'Under repair']], 'available', { 'aria-label': 'Filter by status' });
-  async function load() {
-    const rows = await api.get('/api/req/equipment' + qs({ q: q.value, status: st.value, category: cat.value, lab: lab.value }));
+  function renderRows(rows) {
     count.textContent = `${rows.length} item${rows.length === 1 ? '' : 's'} shown · ${sum.available} of ${sum.total} available across ${sum.labs.length} labs`;
     clear(out).append(table([{ label: 'Item', render: r => h('div', null, h('b', null, r.name.replace(/ \(.*\)$/, '')), h('div', { class: 'small muted' }, r.model || '')) },
       { label: 'Barcode', render: r => h('code', null, r.barcode) }, { label: 'Qty', class: 'tnum', render: r => r.quantity > 1 ? `${r.quantity} ${r.unit}` : '1' },
@@ -36,13 +35,16 @@ async function inventory(ctx) {
       { label: 'Status', render: r => h('span', null, badge(r.status), r.status === 'in_custody' && r.due_date ? h('div', { class: 'small muted' }, `due ${fmtDate(r.due_date)}`) : null) },
       { label: '', render: r => r.status === 'available' && r.condition !== 'damaged' ? h('button', { type: 'button', class: 'btn sm primary', onclick: () => borrow(r) }, 'Borrow') : null }], rows, { empty: 'No equipment matches.', emptyIcon: 'equipment' }));
   }
+  async function load() {
+    renderRows(await api.get('/api/req/equipment' + qs({ q: q.value, status: st.value, category: cat.value, lab: lab.value })));
+  }
   function borrow(r) {
     const purpose = h('input', { placeholder: 'e.g. Digital design lab project', maxlength: 255 }); const days = h('input', { type: 'number', min: 1, max: 14, value: 7 });
     modal({ title: `Borrow ${r.name}`, body: h('div', null, h('p', { class: 'small muted' }, `${r.barcode} · ${r.lab}`), r.description ? h('p', null, r.description) : null, field('Purpose', purpose), field('Loan period (days)', days, 'Up to 3 items at a time, for at most 14 days.')),
       actions: [{ label: 'Cancel', onClick: c => c() }, { label: 'Borrow', kind: 'primary', onClick: async (close) => { const x = await api.post(`/api/req/equipment/${r.barcode}/checkout`, { purpose: purpose.value, days: Number(days.value) }); close(); toast(x.message, 'ok', 7000); ctx.refresh(); } }] });
   }
   q.addEventListener('input', () => { clearTimeout(q._t); q._t = setTimeout(load, 250); }); [st, cat, lab].forEach(x => x.addEventListener('change', load));
-  wrap.append(h('div', { class: 'card', style: 'padding:14px 16px' }, h('div', { class: 'row' }, h('div', { style: 'flex:1;min-width:220px' }, q), cat, lab, st)), count, out); await load(); return wrap;
+  wrap.append(h('div', { class: 'card', style: 'padding:14px 16px' }, h('div', { class: 'row' }, h('div', { style: 'flex:1;min-width:220px' }, q), cat, lab, st)), count, out); renderRows(initialRows); return wrap;
 }
 
 async function log() {

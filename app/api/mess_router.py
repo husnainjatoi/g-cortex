@@ -209,8 +209,23 @@ class RateBody(BaseModel):
     effective_from: str | None = None
 
 
+class BulkRatesBody(BaseModel):
+    rates: dict[str, float]
+    effective_from: str | None = None
+
+
 class GenerateBody(BaseModel):
     month: str | None = None
+    allow_open_month: bool = False
+
+
+class FinalizeBody(BaseModel):
+    total_in_count: int | None = Field(default=None, ge=0)
+
+
+class ClearanceInitiateBody(BaseModel):
+    student_id: str = Field(min_length=2, max_length=10)
+    note: str = Field(default="", max_length=255)
 
 
 class AdjustBody(BaseModel):
@@ -251,9 +266,19 @@ def set_rate(body: RateBody, actor: Actor = Depends(current_actor)):
     return billing.set_rate(actor, body.meal_type, body.rate_pkr, body.effective_from)
 
 
+@router.put("/admin/rates/bulk")
+def set_rates_bulk(body: BulkRatesBody, actor: Actor = Depends(current_actor)):
+    return billing.set_rates_bulk(actor, body.rates, body.effective_from)
+
+
 @router.post("/admin/invoices/generate")
 def generate_invoices(body: GenerateBody, actor: Actor = Depends(current_actor)):
-    return billing.generate_monthly_invoices(actor, body.month)
+    return billing.generate_monthly_invoices(actor, body.month, allow_open_month=body.allow_open_month)
+
+
+@router.post("/admin/months/{month}/finalize")
+def finalize_month(month: str, body: FinalizeBody | None = None, actor: Actor = Depends(current_actor)):
+    return billing.finalize_month(actor, month, body.total_in_count if body else None)
 
 
 @router.get("/admin/invoices")
@@ -318,6 +343,12 @@ def clearances(status: str | None = None, actor: Actor = Depends(current_actor))
     return billing.list_clearances(actor, status)
 
 
+@router.post("/admin/clearances/initiate")
+def admin_initiate_clearance(body: ClearanceInitiateBody, actor: Actor = Depends(current_actor)):
+    actor.require_scope("mess")
+    return billing.request_clearance(actor, body.student_id, body.note)
+
+
 @router.get("/admin/clearances/preview/{student_id}")
 def admin_preview(student_id: str, actor: Actor = Depends(current_actor)):
     actor.require_scope("mess")
@@ -341,8 +372,9 @@ def return_refund(clearance_id: int, body: ReturnBody, actor: Actor = Depends(cu
 
 class ExpenseBody(BaseModel):
     month: str = Field(min_length=7, max_length=10)
-    amount_pkr: float = Field(gt=0, le=10000000000)
+    amount_pkr: float = Field(ge=0, le=10000000000)
     description: str = Field(default="", max_length=200)
+    total_in_count: int | None = Field(default=None, ge=0)
 
 
 @router.get("/admin/expenses")
@@ -352,7 +384,7 @@ def expenses(month: str | None = None, actor: Actor = Depends(current_actor)):
 
 @router.post("/admin/expenses")
 def add_expense(body: ExpenseBody, actor: Actor = Depends(current_actor)):
-    return billing.add_expense(actor, body.month, body.amount_pkr, body.description)
+    return billing.add_expense(actor, body.month, body.amount_pkr, body.description, total_in_count=body.total_in_count)
 
 
 @router.get("/admin/cost-summary")
@@ -362,13 +394,14 @@ def cost_summary(month: str | None = None, actor: Actor = Depends(current_actor)
 
 
 class ExpenseCorrection(BaseModel):
-    amount_pkr: float = Field(gt=0, le=10000000000)
+    amount_pkr: float = Field(ge=0, le=10000000000)
     reason: str = Field(min_length=5, max_length=300)
+    total_in_count: int | None = Field(default=None, ge=0)
 
 
 @router.put("/admin/expenses/{month}")
 def correct_expense(month: str, body: ExpenseCorrection, actor: Actor = Depends(current_actor)):
-    return billing.correct_expense(actor, month, body.amount_pkr, body.reason)
+    return billing.correct_expense(actor, month, body.amount_pkr, body.reason, total_in_count=body.total_in_count)
 
 
 @router.get("/admin/expenses-overview")

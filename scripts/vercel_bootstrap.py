@@ -50,7 +50,13 @@ def main() -> None:
         summary = seed_catalogue.complete_catalogue(SYSTEM)
         print(f"[bootstrap] Initial seed complete: {summary}")
     else:
-        print(f"[bootstrap] Database already initialized ({user_count} users); skipping initial seed.")
+        print(f"[bootstrap] Database already initialized ({user_count} users); ensuring standard BSCE curriculum & catalog...")
+        from app import standard_curriculum, seed_academic, seed_mess_demo
+        std_summary = standard_curriculum.seed_standard_bsce_all()
+        rec_summary = seed_academic.seed_bsce_demo_records(include_enrollments=True)
+        cat_summary = seed_catalogue.complete_catalogue(SYSTEM)
+        mess_summary = seed_mess_demo.seed()
+        print(f"[bootstrap] Curriculum & mess sync complete: {std_summary} | {rec_summary} | {cat_summary} | {mess_summary}")
 
     # Provision the bootstrap administrator password ONLY if ADMIN01 has no password hash yet.
     admin = db.query_one("SELECT user_id, password_hash FROM users WHERE user_id = 'ADMIN01'")

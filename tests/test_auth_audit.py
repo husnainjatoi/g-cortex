@@ -82,7 +82,7 @@ def test_only_super_admin_manages_users_and_cannot_demote_self(actors):
 
 
 def test_audit_log_is_append_only(actors):
-    courses.register(actors["s1"], "CS271")
+    courses.register(actors["s1"], "CE324")
     row = db.query_one("SELECT audit_id FROM audit_log ORDER BY audit_id DESC LIMIT 1")
     with pytest.raises(Exception) as e1:
         with db.tx() as cur:
@@ -97,7 +97,7 @@ def test_audit_log_is_append_only(actors):
 
 
 def test_audit_entries_visible_only_to_owner_or_super(actors):
-    courses.register(actors["s1"], "CS271")
+    courses.register(actors["s1"], "CE324")
     courses.register(actors["s3"], "CS330") if False else None
     mine = audit.list_entries(actors["s1"])
     assert mine and all(r["actor_id"] == "2024405" for r in mine)
@@ -107,7 +107,7 @@ def test_audit_entries_visible_only_to_owner_or_super(actors):
 
 
 def test_notifications_are_private_and_markable(actors):
-    courses.register(actors["s1"], "CS271")
+    courses.register(actors["s1"], "CE324")
     n = notifications.list_for(actors["s1"])
     assert n and notifications.unread_count(actors["s1"]) == len(n)
     assert notifications.list_for(actors["s2"]) == []
@@ -147,10 +147,10 @@ def test_settings_scoped_updates(actors):
 
 
 def test_reports_are_scope_filtered(actors, at):
-    courses.register(actors["s1"], "CS271")
+    courses.register(actors["s1"], "CE324")
     full = reports.overview(actors["super"])
     assert {"courses", "mess", "requisitions", "activity"} <= set(full["sections"])
-    assert next(c for c in full["courses"]["by_course"] if c["course_code"] == "CS271")["registered"] == 1
+    assert next(c for c in full["courses"]["by_course"] if c["course_code"] == "CE324")["registered"] == 1
     acad = reports.overview(actors["acad"])
     assert acad["sections"] == ["courses"] and "mess" not in acad
     with pytest.raises(Forbidden):

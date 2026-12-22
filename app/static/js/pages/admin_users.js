@@ -30,9 +30,12 @@ export async function render(root, ctx) {
   }
   function edit(u) {
     const r = select(['student', 'faculty', 'admin'], u.role); const act = select([['true', 'Active'], ['false', 'Deactivated']], String(u.is_active));
+    const enr = select([['active', 'Active student'], ['graduating', 'Graduating (eligible for final clearance)'], ['graduated', 'Graduated'], ['withdrawn', 'Withdrawn']], u.enrollment_status || 'active');
     const sc = SCOPES.map(s => h('label', { style: 'display:inline-flex;gap:6px;margin-right:14px;font-weight:500' }, h('input', { type: 'checkbox', value: s, checked: (u.scopes || '').split(',').includes(s), style: 'width:auto' }), s));
-    modal({ title: `Edit ${u.user_id}`, body: h('div', null, field('Role', r), field('Administrative scopes (admins only)', h('div', null, sc), 'super = everything; others are limited to one area of responsibility'), field('Account', act)),
-      actions: [{ label: 'Cancel', onClick: c => c() }, { label: 'Save', kind: 'primary', onClick: async (close) => { await api.put(`/api/admin/users/${u.user_id}`, { role: r.value, scopes: sc.map(l => l.firstChild).filter(i => i.checked).map(i => i.value), is_active: act.value === 'true' }); close(); toast('User updated. Their sessions were signed out.', 'ok'); load(); } }] });
+    modal({ title: `Edit ${u.user_id}`, body: h('div', null, field('Role', r), field('Administrative scopes (admins only)', h('div', null, sc), 'super = everything; others are limited to one area of responsibility'),
+      u.role === 'student' ? field('Student graduation / enrollment status', enr, 'Final mess clearance is restricted to graduating or departed students') : null,
+      field('Account', act)),
+      actions: [{ label: 'Cancel', onClick: c => c() }, { label: 'Save', kind: 'primary', onClick: async (close) => { await api.put(`/api/admin/users/${u.user_id}`, { role: r.value, scopes: sc.map(l => l.firstChild).filter(i => i.checked).map(i => i.value), is_active: act.value === 'true', ...(u.role === 'student' ? { enrollment_status: enr.value } : {}) }); close(); toast('User updated. Their sessions were signed out.', 'ok'); load(); } }] });
   }
   function reset(u) {
     const pw = h('input', { type: 'text', autocomplete: 'off', placeholder: 'Temporary password' });

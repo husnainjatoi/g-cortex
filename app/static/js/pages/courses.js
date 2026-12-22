@@ -36,24 +36,54 @@ export async function render(root, ctx) {
 }
 
 async function catalog(ctx) {
-  const wrap = h('div'); const out = h('div');
-  const q = h('input', { type: 'search', placeholder: 'Search code, title or topic…', 'aria-label': 'Search courses' });
+  const wrap = h('div'); const out = h('div'); const meta = h('div', { class: 'small muted', style: 'margin-bottom:10px' });
+  const q = h('input', { type: 'search', placeholder: 'Search code, title, department or topic…', 'aria-label': 'Search courses' });
   const cat = select([['', 'All categories'], 'core', 'elective', 'math', 'humanities'], '', { 'aria-label': 'Filter by category' });
-  const scope = select([['true', 'Offered this term'], ['false', 'Full official GIKI catalogue']], 'true', { 'aria-label': 'Catalogue scope' });
-  async function load() {
-    const rows = await api.get('/api/courses' + qs({ q: q.value, category: cat.value, offered_only: scope.value }));
+  const dept = h('select', { 'aria-label': 'Filter by department' }, h('option', { value: '' }, 'All departments'));
+  const scope = select([['', 'All courses'], ['offered', 'Offered this term'], ['catalog', 'Catalogue only']], '', { 'aria-label': 'Catalogue scope' });
+  let allRows = null;
+  let deptsLoaded = false;
+  function drawRows() {
+    const query = (q.value || '').trim().toLowerCase();
+    const catVal = cat.value;
+    const deptVal = (dept.value || '').trim().toLowerCase();
+    const scopeVal = scope.value;
+    const rows = (allRows || []).filter(r => {
+      if (scopeVal === 'offered' && r.catalog_only) return false;
+      if (scopeVal === 'catalog' && !r.catalog_only) return false;
+      if (catVal && r.category !== catVal) return false;
+      if (deptVal && !(r.department || '').toLowerCase().includes(deptVal)) return false;
+      if (query) {
+        const hay = `${r.course_code} ${r.title} ${r.department || ''} ${r.domains || ''} ${r.description || ''}`.toLowerCase();
+        if (!hay.includes(query)) return false;
+      }
+      return true;
+    });
+    const offeredCount = rows.filter(r => !r.catalog_only).length;
+    meta.textContent = `Showing ${rows.length} course${rows.length === 1 ? '' : 's'} · ${offeredCount} offered this term`;
     clear(out).append(table([
       { label: 'Code', render: r => h('b', { class: 'tnum' }, r.course_code) },
-      { label: 'Title', render: r => h('div', null, r.title, r.description ? h('div', { class: 'desc-clamp small muted', title: r.description }, r.description) : null) },
+      { label: 'Title', render: r => h('div', null, r.title,
+        r.department ? h('div', { class: 'small muted' }, r.department) : null,
+        r.description ? h('div', { class: 'desc-clamp small muted', title: r.description }, r.description) : null) },
       { label: 'Cr', key: 'credits', class: 'tnum' },
-      { label: 'Timetable', render: r => h('span', { class: 'tnum' }, r.slot || '—', r.lab_slot ? h('div', { class: 'small muted' }, `Lab: ${r.lab_slot}`) : null) },
+      { label: 'Timetable', render: r => h('span', { class: 'tnum' }, r.slot || (r.lab_slot ? `Lab: ${r.lab_slot}` : '—'), r.slot && r.lab_slot ? h('div', { class: 'small muted' }, `Lab: ${r.lab_slot}`) : null) },
       { label: 'Prerequisites', render: r => (r.prerequisites.length ? r.prerequisites.join(', ') : 'None') },
-      { label: 'Seats', class: 'tnum', render: r => `${r.seats_left}/${r.capacity}` },
-      { label: 'Status', render: r => r.student_status === 'not_offered' ? badge('catalogue only', 'mute', 'Listed in the official GIKI catalogue, not offered this term') : badge(r.student_status, undefined, r.student_status === 'blocked_prerequisites' ? 'Prerequisite courses required before registering' : null) },
+      { label: 'Seats', class: 'tnum', render: r => r.catalog_only ? '—' : `${r.seats_left}/${r.capacity}` },
+      { label: 'Status', render: r => r.student_status === 'not_offered' ? badge('catalogue only', 'mute', 'Listed in the GIKI catalogue, not scheduled this term') : badge(r.student_status, undefined, r.student_status === 'blocked_prerequisites' ? `Missing prerequisites: ${(r.missing_prerequisites || []).join(', ')}` : null) },
       { label: '', class: 'nowrap', render: r => h('span', { class: 'row' },
         h('button', { type: 'button', class: 'btn sm', onclick: () => details(r.course_code) }, 'Details'),
         r.student_status === 'available' ? h('button', { type: 'button', class: 'btn sm primary', onclick: () => register(r) }, 'Register') : null) },
-    ], rows, { empty: 'No courses match.', emptyIcon: 'courses' }));
+    ], rows, { empty: 'No courses match your filters.', emptyIcon: 'courses' }));
+  }
+  async function load(fresh = false) {
+    allRows = await api.get('/api/courses?offered_only=false', fresh ? { fresh: true } : undefined);
+    if (!deptsLoaded) {
+      deptsLoaded = true;
+      const depts = [...new Set(allRows.map(r => r.department).filter(Boolean))].sort();
+      put(dept, h('option', { value: '' }, 'All departments'), depts.map(d => h('option', { value: d }, d)));
+    }
+    drawRows();
   }
   async function register(r) {
     let check;
@@ -61,9 +91,9 @@ async function catalog(ctx) {
     const warn = [];
     if (!check.prerequisites.eligible) warn.push(h('div', { class: 'alert bad' }, '⚠ ' + check.prerequisites.message));
     if (check.schedule.has_conflicts) warn.push(h('div', { class: 'alert bad' }, '⚠ ' + check.schedule.message));
-    if (!(await confirmDialog(`Register for ${r.course_code}?`, h('div', null, ...warn, h('p', null, `${r.title} · ${r.credits} credit hours · ${r.slot || 'no fixed slot'}`),
+    if (!(await confirmDialog(`Register for ${r.course_code}?`, h('div', null, ...warn, h('p', null, `${r.title} · ${r.credits} credit hours · ${r.slot || r.lab_slot || 'no fixed slot'}`),
       warn.length ? h('p', { class: 'small muted' }, 'The server will reject this registration if the rules above are not met.') : null), 'Register'))) return;
-    try { const res = await api.post(`/api/courses/${r.course_code}/register`); toast(res.message, 'ok'); load(); } catch (e) { toast(e.message, 'bad', 7000); }
+    try { const res = await api.post(`/api/courses/${r.course_code}/register`); toast(res.message, 'ok'); load(true); } catch (e) { toast(e.message, 'bad', 7000); }
   }
   async function details(code) {
     const c = await api.get(`/api/courses/${code}`);
@@ -88,9 +118,9 @@ async function catalog(ctx) {
       c.my_record.length ? [h('h3', null, 'Your record'), h('ul', { class: 'plain' }, c.my_record.map(r => h('li', null, badge(r.grade, gradeTone(r.grade)), ` ${r.term || ''}`, r.counted ? '' : h('span', { class: 'small muted' }, ' · not counted (repeated)'))))] : null,
       src ? h('p', { class: 'small muted', style: 'margin-top:14px' }, h('a', { href: src.source_page ? `${src.source_url}#page=${src.source_page}` : src.source_url, target: '_blank', rel: 'noopener' }, 'Course in the official catalogue')) : null) });
   }
-  q.addEventListener('input', () => { clearTimeout(q._t); q._t = setTimeout(load, 250); }); cat.addEventListener('change', load); scope.addEventListener('change', load);
+  q.addEventListener('input', () => { clearTimeout(q._t); q._t = setTimeout(drawRows, 120); }); cat.addEventListener('change', drawRows); dept.addEventListener('change', drawRows); scope.addEventListener('change', drawRows);
   wrap.append(h('div', { class: 'card', style: 'padding:14px 16px' },
-    h('div', { class: 'row' }, h('div', { style: 'flex:1;min-width:220px' }, q), h('div', null, cat), h('div', null, scope))), out);
+    h('div', { class: 'row', style: 'flex-wrap:wrap;gap:10px' }, h('div', { style: 'flex:1;min-width:220px' }, q), h('div', null, dept), h('div', null, cat), h('div', null, scope))), meta, out);
   await load(); return wrap;
 }
 
@@ -138,48 +168,49 @@ async function timetable() {
 
 const STATUS = { completed: ['completed', 'ok'], in_progress: ['in progress', 'info'], eligible: ['eligible', 'ok'], blocked: ['blocked by prerequisites', 'bad'], open_slot: ['elective slot', 'mute'] };
 
-// Semester-wise curriculum from the official prospectus, with the student's progress. Choosing another programme is the what-if for changing degree.
+// Semester-wise curriculum (official prospectus when imported, otherwise standard BSCE plan), with the student's progress.
 async function degree() {
   const wrap = h('div'); const body = h('div');
-  const progs = await api.get('/api/courses/programs'); const mine = await api.get('/api/courses/me/degree-progress');
-  if (!progs.length) return h('div', { class: 'alert warn' }, 'The official degree plans have not been imported yet. An administrator can import them from Official GIKI Data.');
-  const prog = select(progs.map(p => [p.code, p.name]), mine.program ? mine.program.code : progs[0].code, { id: 'degree-programme' }); const trackSel = h('select', { id: 'degree-track' });
+  const [progs, mine] = await Promise.all([api.get('/api/courses/programs'), api.get('/api/courses/me/degree-progress')]);
+  const initialCode = mine.program ? mine.program.code : progs[0].code;
+  const prog = select(progs.map(p => [p.code, p.name]), initialCode, { id: 'degree-programme' }); const trackSel = h('select', { id: 'degree-track' });
+  const renderDegree = (d) => {
+    put(trackSel, d.tracks.map(t => h('option', { value: t, selected: t === d.selected_track }, t))); trackSel.parentElement.style.display = d.tracks.length ? '' : 'none';
+    const c = d.credits;
+    const donePct = Math.round((100 * (Number(c.completed) || 0)) / Math.max(1, Number(c.total) || 1));
+    const hasOfficialPdf = d.program.source_kind === 'official' && d.program.source_url;
+    put(body,
+      d.is_students_own_programme ? null : h('div', { class: 'alert info' }, `What-if: this is ${d.program.name}, not your programme. Courses you have already passed count wherever the same course code appears. Nothing is changed.`),
+      h('div', { class: 'grid g4', style: 'margin-bottom:18px' },
+        statCard('Completed (credit hours)', c.completed, `${donePct}% of programme`, { accent: 'courses', icon: 'award', progress: progressBar(donePct) }),
+        statCard('In progress (credit hours)', c.in_progress, d.term || null, { accent: 'courses', icon: 'clock' }),
+        statCard('Remaining (credit hours)', c.remaining, null, { accent: 'courses', icon: 'courses' }),
+        statCard('Programme total (credit hours)', c.total, d.program.curriculum_batch ? `Batch: ${d.program.curriculum_batch}` : null, { accent: 'courses', icon: 'shield' })),
+      d.timetable_conflicts.length ? h('div', { class: 'alert warn' }, 'Timetable clashes with your registered courses: ', d.timetable_conflicts.map(x => `${x.course} vs ${x.conflicts_with}`).join(', ')) : null,
+      d.semesters.map(sem => h('div', { class: 'card' },
+        h('div', { class: 'card-head' },
+          h('h3', null, `Semester ${sem.semester}`),
+          h('span', { class: 'small muted tnum' }, `${sem.credits_completed} of ${sem.credits_total ?? sem.courses.reduce((a, x) => a + Number(x.credit_hours || 0), 0)} credit hours completed${sem.credits_in_progress ? ` · ${sem.credits_in_progress} in progress` : ''}`)),
+        table([{ label: 'Code', render: x => x.course_code ? h('b', { class: 'tnum' }, x.course_code) : '—' }, { label: 'Course', key: 'title' }, { label: 'Cr', key: 'credit_hours', class: 'tnum' },
+          { label: 'Prerequisites', render: x => x.prerequisites || '—' }, { label: 'Status', render: x => h('span', null, badge(...STATUS[x.status]), x.missing_prerequisites.length ? h('div', { class: 'small muted' }, `needs ${x.missing_prerequisites.join(', ')}`) : null) },
+          { label: 'Offered now', render: x => x.course_code ? (x.offered_this_term ? badge('yes', 'ok') : badge('not scheduled', 'mute')) : '—' }], sem.courses))),
+      h('p', { class: 'small muted' }, d.notes.join(' '), ' ',
+        hasOfficialPdf ? h('a', { href: d.program.source_page ? `${d.program.source_url}#page=${d.program.source_page}` : d.program.source_url, target: '_blank', rel: 'noopener' }, 'Degree plan in the prospectus') : 'Standard programme curriculum.'));
+  };
   const draw = async (code, track) => {
-    try {
-      const d = await api.get('/api/courses/me/degree-progress' + qs({ program: code, track }));
-      put(trackSel, d.tracks.map(t => h('option', { value: t, selected: t === d.selected_track }, t))); trackSel.parentElement.style.display = d.tracks.length ? '' : 'none';
-      const c = d.credits;
-      const donePct = Math.round((100 * (Number(c.completed) || 0)) / Math.max(1, Number(c.total) || 1));
-      put(body,
-        d.program.plan_status !== 'parsed' ? h('div', { class: 'alert warn' }, 'Part of this programme\'s plan could not be read unambiguously from the prospectus and is under administrator review.') : null,
-        d.is_students_own_programme ? null : h('div', { class: 'alert info' }, `What-if: this is ${d.program.name}, not your programme. Courses you have already passed count wherever the same course code appears. Nothing is changed.`),
-        d.demo_assumption && d.is_students_own_programme ? h('p', { class: 'small muted', style: 'margin-bottom:12px' }, 'Some earlier results on this account were not entered by the registrar; this is not an official transcript.') : null,
-        h('div', { class: 'grid g4', style: 'margin-bottom:18px' },
-          statCard('Completed (credit hours)', c.completed, `${donePct}% of programme`, { accent: 'courses', icon: 'award', progress: progressBar(donePct) }),
-          statCard('In progress (credit hours)', c.in_progress, null, { accent: 'courses', icon: 'clock' }),
-          statCard('Remaining (credit hours)', c.remaining, null, { accent: 'courses', icon: 'courses' }),
-          statCard('Programme total (credit hours)', c.total, null, { accent: 'courses', icon: 'shield' })),
-        d.timetable_conflicts.length ? h('div', { class: 'alert warn' }, 'Timetable clashes with your registered courses: ', d.timetable_conflicts.map(x => `${x.course} vs ${x.conflicts_with}`).join(', ')) : null,
-        d.semesters.map(sem => h('div', { class: 'card' },
-          h('div', { class: 'card-head' },
-            h('h3', null, `Semester ${sem.semester}`),
-            h('span', { class: 'small muted tnum' }, `${sem.credits_completed} credit hours completed`)),
-          table([{ label: 'Code', render: x => x.course_code ? h('b', { class: 'tnum' }, x.course_code) : '—' }, { label: 'Course', key: 'title' }, { label: 'Cr', key: 'credit_hours', class: 'tnum' },
-            { label: 'Prerequisites', render: x => x.prerequisites || '—' }, { label: 'Status', render: x => h('span', null, badge(...STATUS[x.status]), x.missing_prerequisites.length ? h('div', { class: 'small muted' }, `needs ${x.missing_prerequisites.join(', ')}`) : null) },
-            { label: 'Offered now', render: x => x.course_code ? (x.offered_this_term ? badge('yes', 'ok') : badge('not scheduled', 'mute')) : '—' }], sem.courses))),
-        h('p', { class: 'small muted' }, d.notes.join(' '), ' ', h('a', { href: d.program.source_page ? `${d.program.source_url}#page=${d.program.source_page}` : d.program.source_url, target: '_blank', rel: 'noopener' }, 'Degree plan in the prospectus')));
-    } catch (e) { put(body, errorBox(e)); }
+    try { renderDegree(await api.get('/api/courses/me/degree-progress' + qs({ program: code, track }))); }
+    catch (e) { put(body, errorBox(e)); }
   };
   prog.addEventListener('change', () => draw(prog.value)); trackSel.addEventListener('change', () => draw(prog.value, trackSel.value));
   wrap.append(h('div', { class: 'card' }, h('div', { class: 'row' }, h('div', { style: 'min-width:260px;flex:1' }, field('Degree programme', prog)), h('div', { style: 'min-width:260px;flex:1' }, field('Track (semesters 5-8)', trackSel)))), body);
-  await draw(mine.program ? mine.program.code : progs[0].code, mine.selected_track);
+  if (mine.program) renderDegree(mine); else await draw(initialCode, mine.selected_track);
   return wrap;
 }
 
 async function planner() {
   const wrap = h('div');
   const recOut = h('div'); const interests = h('input', { placeholder: 'e.g. machine learning, embedded systems', 'aria-label': 'Academic interests' });
-  const prof = await api.get('/api/courses/me/record');
+  const [prof, minors, all] = await Promise.all([api.get('/api/courses/me/record'), api.get('/api/courses/minors'), api.get('/api/courses?offered_only=false')]);
   interests.value = (prof.profile && prof.profile.interests) || '';
   async function recs(save) {
     if (save) await api.put('/api/courses/me/interests', { interests: interests.value });
@@ -193,8 +224,6 @@ async function planner() {
       h('button', { type: 'button', class: 'btn', onclick: () => recs(true).catch(e => toast(e.message, 'bad')) }, 'Save as my interests')),
     h('div', { style: 'margin-top:14px' }, recOut)));
   recs(false);
-
-  const minors = await api.get('/api/courses/minors'); const all = await api.get('/api/courses');
   const official = minors.filter(m => m.status === 'official'), unverified = minors.filter(m => m.status !== 'official');
   const out = h('div'); const sel = h('select', { multiple: true, size: Math.max(2, official.length) }, official.map(m => h('option', { value: m.minor_name, selected: true }, m.minor_name)));
   const extra = h('select', { multiple: true, size: 5 }, all.filter(c => c.student_status !== 'completed').map(c => h('option', { value: c.course_code }, `${c.course_code} – ${c.title}`)));
@@ -246,22 +275,48 @@ async function ask() {
 async function record() {
   const r = await api.get('/api/courses/me/record');
   const wrap = h('div');
-  wrap.append(h('div', { class: 'grid g3', style: 'margin-bottom:18px' },
-    h('div', { class: 'card stat', 'data-accent': 'courses' },
-      h('div', { class: 'stat-top' }, h('div', { class: 'l' }, 'CGPA'), iconSpan('award')),
-      h('div', { class: 'big' }, r.cgpa != null ? r.cgpa.toFixed(2) : '—')),
-    h('div', { class: 'card stat', 'data-accent': 'courses' },
-      h('div', { class: 'stat-top' }, h('div', { class: 'l' }, 'Credits earned'), iconSpan('courses')),
-      h('div', { class: 'big' }, r.credits_earned)),
+  wrap.append(h('div', { class: 'grid g4', style: 'margin-bottom:18px' },
+    statCard('Cumulative CGPA', r.cgpa != null ? r.cgpa.toFixed(2) : '—', r.gpa_credits ? `${r.gpa_credits} GPA credit hours` : 'No graded credits yet', { accent: 'courses', icon: 'award' }),
+    statCard('Credits earned', r.credits_earned, 'Accumulated completed credits', { accent: 'courses', icon: 'courses' }),
+    statCard('In progress', r.in_progress_credits || 0, r.current_term ? `${r.current_term} (ongoing)` : 'Current term', { accent: 'courses', icon: 'clock' }),
     h('div', { class: 'card stat', 'data-accent': 'courses' },
       h('div', { class: 'stat-top' }, h('div', { class: 'l' }, 'Programme'), iconSpan('shield')),
-      h('div', { style: 'font-weight:700;font-size:16px;margin-top:4px' }, r.profile.program || '—'),
-      r.profile.current_semester ? h('div', { class: 's' }, `Semester ${r.profile.current_semester}`) : null)));
-  if (!r.history.length) { wrap.append(h('div', { class: 'card empty' }, [...emptyState('No completed courses on record.', { icon: 'courses' }).childNodes])); return wrap; }
-  [...r.terms].reverse().forEach(t => wrap.append(h('div', { class: 'card record-term', style: 'margin-bottom:14px' },
-    h('div', { class: 'card-head' }, h('h3', { style: 'margin:0' }, t.term), h('span', { class: 'small muted tnum' }, t.gpa != null ? `GPA ${t.gpa.toFixed(2)} · ${t.credits} credits` : '')),
-    table([{ label: 'Code', render: x => h('b', { class: 'tnum' }, x.course_code) }, { label: 'Title', key: 'title' }, { label: 'Credits', key: 'credits', class: 'tnum' },
-      { label: 'Grade', render: x => h('span', null, badge(x.grade, gradeTone(x.grade)), x.repeated ? h('span', { class: 'small muted' }, ' repeated') : null) }], t.courses))));
-  wrap.append(h('p', { class: 'small muted' }, 'CGPA counts the latest attempt of each course; W, I, E and P are not included.', r.unofficial ? ' This is not an official transcript.' : ''));
+      h('div', { style: 'font-weight:700;font-size:15px;margin-top:4px' }, r.profile.program || '—'),
+      h('div', { class: 's' }, [r.profile.current_semester ? `Semester ${r.profile.current_semester}` : null, r.profile.admission_batch ? `Batch ${r.profile.admission_batch}` : null].filter(Boolean).join(' · ') || '—'))));
+  if (!r.terms.length) { wrap.append(h('div', { class: 'card empty' }, [...emptyState('No academic records on file.', { icon: 'courses' }).childNodes])); return wrap; }
+
+  const sel = select([['', 'All semesters'], ...r.terms.map(t => [t.term, `Semester ${t.semester_number} · ${t.term} (${t.status === 'in_progress' ? 'In Progress' : 'Completed'})`])], '', { id: 'record-semester-filter', 'aria-label': 'Filter by semester' });
+  const listHolder = h('div');
+  const renderTerms = () => {
+    const shown = sel.value ? r.terms.filter(t => t.term === sel.value) : [...r.terms].reverse();
+    put(listHolder, shown.map(t => {
+      const ongoing = t.status === 'in_progress';
+      const summary = ongoing
+        ? `${t.credits} credit hours registered · Grades pending`
+        : [t.gpa != null ? `Semester GPA ${t.gpa.toFixed(2)}` : null, t.cumulative_cgpa != null ? `Cumulative CGPA ${t.cumulative_cgpa.toFixed(2)}` : null, `${t.earned_credits ?? t.credits} credits`].filter(Boolean).join(' · ');
+      return h('div', { class: 'card record-term', style: 'margin-bottom:14px' },
+        h('div', { class: 'card-head' },
+          h('div', { class: 'row', style: 'gap:10px;align-items:center' },
+            h('h3', { style: 'margin:0' }, t.semester_number ? `Semester ${t.semester_number} · ${t.term}` : t.term),
+            badge(ongoing ? 'In Progress' : 'Completed', ongoing ? 'info' : 'ok')),
+          h('span', { class: 'small muted tnum' }, summary)),
+        table([
+          { label: 'Code', render: x => h('b', { class: 'tnum' }, x.course_code) },
+          { label: 'Course name', key: 'title' },
+          { label: 'Credits', key: 'credits', class: 'tnum' },
+          { label: 'Grade', render: x => x.grade ? h('span', null, badge(x.grade, gradeTone(x.grade)), x.repeated ? h('span', { class: 'small muted' }, ' repeated') : null) : h('span', { class: 'muted' }, '—') },
+          { label: 'Grade points', class: 'tnum', render: x => x.grade_points != null ? Number(x.grade_points).toFixed(2) : h('span', { class: 'muted' }, '—') },
+          { label: 'Status', render: x => badge(x.status === 'in_progress' ? 'In Progress' : 'Completed', x.status === 'in_progress' ? 'info' : 'ok') },
+        ], t.courses));
+    }));
+  };
+  sel.addEventListener('change', renderTerms);
+  renderTerms();
+  wrap.append(h('div', { class: 'card', style: 'padding:14px 16px;margin-bottom:14px' },
+    h('div', { class: 'row spread', style: 'flex-wrap:wrap;gap:10px' },
+      h('div', { style: 'min-width:260px;flex:1;max-width:420px' }, field('View semester', sel)),
+      !r.unofficial ? badge('Registrar verified', 'ok') : null)),
+    listHolder,
+    h('p', { class: 'small muted' }, 'CGPA counts the latest attempt of each completed course; W, I, E, P and ongoing courses are excluded from GPA.'));
   return wrap;
 }

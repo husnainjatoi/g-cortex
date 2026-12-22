@@ -21,29 +21,79 @@ async function bill(ctx) {
   const b = await api.get('/api/mess/me/bill');
   const wrap = h('div'); const body = h('div');
   const draw = (b) => {
-    const fin = b.kind === 'finalized';
-    const daysLine = `${b.days_consumed} day(s) in · ${b.meals.breakfast} breakfast · ${b.meals.lunch} lunch · ${b.meals.dinner} dinner`;
-    const basis = b.status !== 'estimated' ? null : b.estimate_basis === 'previous'
-      ? `${b.days_consumed} day(s) × ${money(b.cost_per_day_pkr)}/day (${b.basis_month} rate)` : `${b.days_consumed} day(s) × ${money(b.cost_per_day_pkr)}/day`;
+    const fin = Boolean(b.finalized || b.kind === 'finalized');
+    const inCount = Number(b.total_in_count ?? b.meals_total ?? 0);
+    const mealCounts = `${b.meals.breakfast} breakfast · ${b.meals.lunch} lunch · ${b.meals.dinner} dinner`;
+    const periodText = b.billing_period ? `${b.billing_period.start} to ${b.billing_period.end}` : b.month;
+    const estText = b.estimated_bill_pkr == null ? 'Prices not configured' : b.estimated_bill_pkr === 0 && inCount === 0 ? 'No charge' : money(b.estimated_bill_pkr);
+    const actText = fin ? (b.actual_bill_pkr != null ? money(b.actual_bill_pkr) : 'No charge') : 'Pending finalization';
+    const cpiText = fin && b.cost_per_in_pkr != null ? `${money(b.cost_per_in_pkr)} / IN` : 'Pending finalization';
+    const estSub = b.missing_rates && b.missing_rates.length
+      ? `Waiting for Mess Office prices: ${b.missing_rates.join(', ')}`
+      : inCount === 0 ? 'No recorded valid meal INs this month'
+        : `Calculated from ${inCount} valid meal IN(s) at configured meal prices`;
+    const actSub = fin
+      ? (b.invoice ? `${b.invoice.status} · balance ${money(b.invoice.balance_pkr)}` : 'Month finalized · no meals recorded')
+      : 'Actual bill is published after the Mess Office finalizes monthly expenses';
+
+    const priceRows = (b.estimate_lines || []).map(l => ({
+      meal: l.label,
+      count: l.count,
+      rate: l.rate_pkr == null ? 'Not configured' : money(l.rate_pkr),
+      subtotal: l.amount_pkr == null ? '—' : money(l.amount_pkr),
+    }));
+
     put(body,
-      fin ? h('div', { class: 'alert ok' }, h('b', null, `Finalized invoice for ${b.month}. `), `Balance ${money(b.invoice.balance_pkr)} · ${b.invoice.status}.`)
-          : h('div', { class: 'alert info', id: 'estimate-disclaimer' }, h('b', null, `Estimate for ${b.month} — not an invoice. `), b.disclaimer),
-      h('div', { class: 'grid g3' },
+      fin
+        ? h('div', { class: 'alert ok', id: 'billing-status-banner' },
+            h('b', null, `Finalized monthly billing for ${b.month} (${periodText}). `),
+            b.invoice ? `Invoice ${b.invoice.invoice_no} · Balance ${money(b.invoice.balance_pkr)} · ${b.invoice.status}.` : 'You had 0 valid meal INs for this period.')
+        : h('div', { class: 'alert info', id: 'estimate-disclaimer' },
+            h('b', null, `Estimated bill for ${b.month} (${periodText}) — not a finalized bill. `),
+            b.disclaimer),
+      h('div', { class: 'grid g4', style: 'margin-bottom:18px' },
         h('div', { class: 'card stat', id: 'bill-card', 'data-status': b.status, 'data-accent': 'mess' },
-          h('div', { class: 'stat-top' }, h('div', { class: 'l' }, fin ? `Invoice total · ${b.month}` : `Your estimated bill · ${b.month}`), iconSpan('mess')),
-          h('div', { class: 'v', id: 'bill-amount' }, b.amount_pkr == null ? 'Not available yet' : b.status === 'not_participating' ? 'No charge' : money(b.amount_pkr)),
-          h('div', { class: 's', id: 'bill-basis' }, fin ? `${b.invoice.status} · balance ${money(b.invoice.balance_pkr)}` : b.status === 'not_participating' ? 'no verified meals this month'
-            : b.status === 'unavailable' ? 'no food expenditure recorded yet' : basis)),
+          h('div', { class: 'stat-top' }, h('div', { class: 'l' }, 'Estimated bill'), iconSpan('mess')),
+          h('div', { class: 'v', id: 'bill-amount' }, estText),
+          h('div', { class: 's', id: 'bill-basis' }, estSub)),
+        h('div', { class: 'card stat', id: 'actual-bill-card', 'data-finalized': String(fin), 'data-accent': 'mess' },
+          h('div', { class: 'stat-top' }, h('div', { class: 'l' }, 'Actual bill'), iconSpan('shield')),
+          h('div', { class: 'v', id: 'actual-bill-amount' }, actText),
+          h('div', { class: 's' }, actSub)),
         h('div', { class: 'card stat', id: 'bill-attendance', 'data-accent': 'mess' },
-          h('div', { class: 'stat-top' }, h('div', { class: 'l' }, 'Your days in'), iconSpan('calendar')),
-          h('div', { class: 'v' }, b.days_consumed),
-          h('div', { class: 's' }, daysLine.replace(/^\d+ day\(s\) in · /, ''))),
-        h('div', { class: 'card stat', 'data-accent': 'mess' },
-          h('div', { class: 'stat-top' }, h('div', { class: 'l' }, 'Outstanding invoices'), iconSpan('shield')),
-          h('div', { class: 'v' }, money(b.outstanding_total_pkr)),
-          h('div', { class: 's' }, b.outstanding_total_pkr > 0
-            ? actionLink('#/mess', 'Pay / submit receipt', { accent: 'mess', onclick: (e) => { e.preventDefault(); document.querySelectorAll('.tabs button')[1].click(); } })
-            : b.previous_invoice ? `last: ${b.previous_invoice.billing_month_label} · ${b.previous_invoice.status}` : 'nothing due'))));
+          h('div', { class: 'stat-top' }, h('div', { class: 'l' }, 'Total meal INs'), iconSpan('calendar')),
+          h('div', { class: 'v' }, inCount),
+          h('div', { class: 's' }, mealCounts)),
+        h('div', { class: 'card stat', id: 'cost-per-in-card', 'data-accent': 'mess' },
+          h('div', { class: 'stat-top' }, h('div', { class: 'l' }, 'Cost per IN'), iconSpan('award')),
+          h('div', { class: 'v' }, cpiText),
+          h('div', { class: 's' }, badge(fin ? 'Finalized' : 'Estimated', fin ? 'ok' : 'info'), ' · ', b.month))),
+      h('div', { class: 'grid g2' },
+        h('div', { class: 'card' },
+          h('div', { class: 'card-head' },
+            h('h2', null, iconSpan('mess', 'card-title-icon accent-mess'), `Billing summary · ${b.month}`),
+            badge(fin ? 'Finalized' : 'Estimated', fin ? 'ok' : 'info')),
+          h('div', { class: 'kvs' },
+            h('div', { class: 'kv' }, h('span', { class: 'muted' }, 'Billing period'), h('span', { class: 'tnum' }, periodText)),
+            h('div', { class: 'kv' }, h('span', { class: 'muted' }, 'Billing status'), badge(fin ? 'Finalized' : 'Estimated', fin ? 'ok' : 'info')),
+            h('div', { class: 'kv' }, h('span', { class: 'muted' }, 'Total valid meal INs'), h('b', { class: 'tnum' }, `${inCount} (${mealCounts})`)),
+            h('div', { class: 'kv' }, h('span', { class: 'muted' }, 'Estimated bill'), h('b', { class: 'tnum' }, estText)),
+            h('div', { class: 'kv' }, h('span', { class: 'muted' }, 'Finalized cost per IN'), h('span', { class: 'tnum' }, cpiText)),
+            h('div', { class: 'kv' }, h('span', { class: 'muted' }, 'Finalized actual bill'), h('b', { class: 'tnum' }, actText)),
+            h('div', { class: 'kv' }, h('span', { class: 'muted' }, 'Outstanding invoices'), h('span', { class: 'tnum' }, money(b.outstanding_total_pkr)))),
+          b.outstanding_total_pkr > 0
+            ? h('div', { class: 'card-actions-foot' }, actionLink('#/mess', 'Pay / submit receipt', { accent: 'mess', onclick: (e) => { e.preventDefault(); document.querySelectorAll('.tabs button')[1].click(); } }))
+            : null),
+        h('div', { class: 'card' },
+          h('div', { class: 'card-head' }, h('h2', null, iconSpan('calendar', 'card-title-icon accent-mess'), 'Estimated bill breakdown')),
+          priceRows.length
+            ? table([
+                { label: 'Meal category', key: 'meal' },
+                { label: 'Valid INs', key: 'count', class: 'tnum' },
+                { label: 'Configured price', key: 'rate', class: 'tnum' },
+                { label: 'Subtotal', key: 'subtotal', class: 'tnum' },
+              ], priceRows)
+            : h('p', { class: 'muted' }, inCount === 0 ? 'No valid meal IN records recorded for this month yet.' : 'Meal prices have not been configured by the Mess Office yet.'))));
   };
   draw(b);
   const month = h('input', { type: 'month', value: b.month, 'aria-label': 'Billing month' });
@@ -101,18 +151,12 @@ async function deposit(ctx) {
   wrap.append(h('div', { class: 'grid g4', style: 'margin-bottom:18px' },
     statCard('Original deposit', d.status === 'not_configured' ? '—' : money(d.original_deposit_pkr), badge(d.status.replace('_', ' '), { paid: 'ok', partial: 'info', unpaid: 'warn', refunded: 'mute', not_configured: 'mute' }[d.status], 'Refundable mess security deposit status'), { accent: 'mess', icon: 'shield' }),
     statCard('Verified paid', money(d.verified_paid_pkr), d.pending_verification_pkr ? `${money(d.pending_verification_pkr)} awaiting verification` : 'Payment verified by the Mess Office', { accent: 'mess', icon: 'mess' }),
-    statCard('Refundable balance', money(d.refundable_balance_pkr), d.deductions_pkr ? `${money(d.deductions_pkr)} deducted at settlement` : 'No deductions', { accent: 'mess', icon: 'award' }),
-    statCard('Outstanding bills', money(d.outstanding_bills_pkr), 'Settle monthly; deducted from the deposit only at final clearance', { accent: 'mess', icon: 'clock' })));
+    statCard('Refundable balance', money(d.refundable_balance_pkr), d.deductions_pkr ? `${money(d.deductions_pkr)} deducted at settlement` : 'Held separately for your stay', { accent: 'mess', icon: 'award' }),
+    statCard('Outstanding bills', money(d.outstanding_bills_pkr), 'Settle monthly via Invoices & payments', { accent: 'mess', icon: 'clock' })));
   wrap.append(h('div', { class: 'card' },
     h('div', { class: 'card-head' }, h('h2', null, iconSpan('mess', 'card-title-icon accent-mess'), 'Deposit transactions')),
     table([{ label: 'Date', render: t => fmtDateTime(t.recorded_at) }, { label: 'Type', render: t => t.kind.replace('_', ' ') }, { label: 'Amount', render: t => money(t.amount_pkr) }, { label: 'Reference', render: t => t.reference || '—' }, { label: 'Status', render: t => badge(t.status) }, { label: 'Note', render: t => t.note || '' }], d.transactions, { empty: 'No deposit transactions recorded.', emptyIcon: 'mess' })));
-  const clr = d.clearance;
-  const box = h('div', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', null, iconSpan('shield', 'card-title-icon accent-mess'), 'Final clearance (graduation)')));
-  if (clr) box.append(h('p', null, 'Status: ', badge(clr.status), ` · requested ${fmtDateTime(clr.requested_at)}`), clr.status !== 'requested' ? h('p', { class: 'tnum' }, `Deposit PKR ${Number(clr.deposit_balance_pkr).toFixed(2)} · deductions PKR ${Number(clr.deductions_pkr || 0).toFixed(2)} · refundable PKR ${Number(clr.refundable_pkr || 0).toFixed(2)} · additional dues PKR ${Number(clr.additional_due_pkr || 0).toFixed(2)}`) : null, clr.return_reference ? h('p', null, `Refund reference: ${clr.return_reference}`) : null, clr.note ? h('p', { class: 'muted' }, clr.note) : null);
-  const p = await api.get('/api/mess/me/clearance/preview');
-  box.append(h('div', { class: 'alert info tnum' }, h('b', null, 'If you cleared today: '), `deposit PKR ${p.deposit_balance_pkr.toFixed(2)} − unpaid bills PKR ${p.outstanding_invoices_pkr.toFixed(2)} − unbilled meals PKR ${p.uninvoiced_consumption_pkr.toFixed(2)} = refundable PKR ${p.refundable_pkr.toFixed(2)}`, p.additional_due_pkr > 0 ? ` (you would still owe PKR ${p.additional_due_pkr.toFixed(2)})` : '', p.rates_missing.length ? ' — rates are not configured, so unbilled meals cannot be priced yet' : ''));
-  if (!clr || ['rejected', 'returned'].includes(clr.status)) box.append(h('button', { type: 'button', class: 'btn primary', onclick: async () => { if (!(await confirmDialog('Request final mess clearance?', 'The Mess Office will review your deposit and dues. No refund is issued automatically.', 'Request clearance'))) return; try { const r = await api.post('/api/mess/me/clearance'); toast(r.message, 'ok', 7000); ctx.refresh(); } catch (e) { toast(e.message, 'bad'); } } }, 'Request final clearance'));
-  wrap.append(box); return wrap;
+  return wrap;
 }
 
 async function messOut(ctx) {
@@ -162,18 +206,28 @@ async function qr() {
 }
 
 async function meals() {
-  const r = await api.get('/api/mess/me/meals?days=30');
-  return h('div', null,
-    h('div', { class: 'grid g2', style: 'margin-bottom:18px' },
-      statCard('Meals eaten (30d)', r.summary.meals_consumed, null, { accent: 'mess', icon: 'mess' }),
-      statCard('Avg daily calories', r.summary.avg_daily_calories, null, { accent: 'mess', icon: 'award' })),
-    h('div', { class: 'grid g2' },
-      h('div', { class: 'card' },
-        h('div', { class: 'card-head' }, h('h3', null, 'Daily nutrition (from turnstile entries)')),
-        table([{ label: 'Date', render: d => fmtDate(d.date) }, { label: 'Meals', key: 'meals', class: 'tnum' }, { label: 'kcal', key: 'calories', class: 'tnum' }, { label: 'Protein g', key: 'protein_g', class: 'tnum' }, { label: 'Carbs g', key: 'carbs_g', class: 'tnum' }, { label: 'Fat g', key: 'fat_g', class: 'tnum' }], r.daily_nutrition, { empty: 'No consumed meals yet.', emptyIcon: 'mess' })),
-      h('div', { class: 'card' },
-        h('div', { class: 'card-head' }, h('h3', null, 'Meal log')),
-        table([{ label: 'Date', render: d => fmtDate(d.meal_date) }, { label: 'Meal', key: 'meal_type' }, { label: 'Status', render: d => badge(d.status) }, { label: 'Source', key: 'source' }], r.records, { empty: 'No records.', emptyIcon: 'mess' }))));
+  const wrap = h('div');
+  const rangeSel = select([['90', 'Last 90 days (Oct–Dec)'], ['60', 'Last 60 days'], ['30', 'Last 30 days']], '90', { 'aria-label': 'Attendance period' });
+  const body = h('div');
+  async function load() {
+    const days = rangeSel.value || '90';
+    const r = await api.get('/api/mess/me/meals?days=' + encodeURIComponent(days));
+    put(body,
+      h('div', { class: 'grid g2', style: 'margin-bottom:18px' },
+        statCard(`Meals eaten (${days}d)`, r.summary.meals_consumed, null, { accent: 'mess', icon: 'mess' }),
+        statCard('Avg daily calories', r.summary.avg_daily_calories, null, { accent: 'mess', icon: 'award' })),
+      h('div', { class: 'grid g2' },
+        h('div', { class: 'card' },
+          h('div', { class: 'card-head' }, h('h3', null, 'Daily nutrition (from turnstile entries)')),
+          table([{ label: 'Date', render: d => fmtDate(d.date) }, { label: 'Meals', key: 'meals', class: 'tnum' }, { label: 'kcal', key: 'calories', class: 'tnum' }, { label: 'Protein g', key: 'protein_g', class: 'tnum' }, { label: 'Carbs g', key: 'carbs_g', class: 'tnum' }, { label: 'Fat g', key: 'fat_g', class: 'tnum' }], r.daily_nutrition, { empty: 'No consumed meals yet.', emptyIcon: 'mess' })),
+        h('div', { class: 'card' },
+          h('div', { class: 'card-head' }, h('h3', null, 'Meal log')),
+          table([{ label: 'Date', render: d => fmtDate(d.meal_date) }, { label: 'Meal', key: 'meal_type' }, { label: 'Status', render: d => badge(d.status) }, { label: 'Source', key: 'source' }], r.records, { empty: 'No records.', emptyIcon: 'mess' }))));
+  }
+  rangeSel.addEventListener('change', () => load().catch(e => toast(e.message, 'bad')));
+  wrap.append(h('div', { class: 'card', style: 'padding:14px 16px;margin-bottom:14px' }, h('div', { style: 'width:240px' }, field('Period', rangeSel))), body);
+  await load();
+  return wrap;
 }
 
 async function menu() {

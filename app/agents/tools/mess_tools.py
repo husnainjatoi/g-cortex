@@ -25,10 +25,10 @@ def get_menu_and_macros(meal: str = "") -> dict:
 
 @tool
 def get_my_estimated_mess_bill(month: str = "") -> dict:
-    """Your mess bill for a month as calculated by the backend. For the current/open month this is an ESTIMATE = the month's food expenditure
-    shared by days in (your days in x cost per student-day; the previous month's cost per day until this month's is recorded); for a month
-    already invoiced it is the finalized invoice. Report the figures and 'explanation' exactly, ALWAYS include the 'disclaimer' text for an
-    estimate, never calculate prices yourself, and say so if no expenditure has been recorded yet.
+    """Your mess bill for a month as calculated by the backend. For an open month this is an ESTIMATE calculated from your
+    recorded valid meal INs and administrator-configured meal prices; once the Mess Office finalizes monthly expenses, it also
+    shows your finalized Actual Bill (Cost Per IN x your valid meal IN count). Always report figures accurately and include
+    the disclaimer for estimates.
 
     Args:
         month: Optional YYYY-MM (empty = current month). For 'last month' pass the previous month's YYYY-MM using get_today.
@@ -172,5 +172,5 @@ def forecast_kitchen_demand(meal: str, date: str = "") -> dict:
 
 
 MESS_TOOLS = [get_today, get_menu_and_macros, get_my_estimated_mess_bill, get_my_mess_invoices, get_my_mess_invoice, get_my_security_deposit,
-              get_my_outstanding_mess_dues, submit_mess_payment_receipt, request_final_mess_clearance, preview_mess_out, submit_mess_out_request,
+              get_my_outstanding_mess_dues, submit_mess_payment_receipt, preview_mess_out, submit_mess_out_request,
               get_my_mess_out_history, cancel_mess_out_request, get_my_meal_records, get_my_mess_profile, forecast_kitchen_demand]

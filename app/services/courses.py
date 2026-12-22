@@ -19,7 +19,7 @@ NOT_COUNTED = {"W", "I"}   # withdrawn / incomplete: on the transcript, no credi
 GRADES = [*GRADE_POINTS, "W", "I", "E", "P"]
 _SEASON = {"spring": 1, "summer": 2, "fall": 3}
 DAY_ORDER = ["M", "T", "W", "Th", "F", "Sa", "Su"]
-CODE_RE = re.compile(r"^[A-Z]{2,4}\d{3}$")
+CODE_RE = re.compile(r"^[A-Z]{2,4}\d{3}L?$")
 _SLOT_RE = re.compile(r"^\s*((?:Th|Sa|Su|M|T|W|F)+)\s+(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*$")
 
 
@@ -129,7 +129,8 @@ def _check_student(cur, user_id: str) -> None:
 
 
 def list_courses(actor: Actor, q: str | None = None, category: str | None = None, include_inactive: bool = False,
-                 student_id: str | None = None, offered_only: bool = False) -> list[dict]:
+                 student_id: str | None = None, offered_only: bool = False, department: str | None = None,
+                 exact_code: str | None = None) -> list[dict]:
     if include_inactive:
         actor.require_scope("academic")
     with db.tx() as cur:
@@ -137,24 +138,44 @@ def list_courses(actor: Actor, q: str | None = None, category: str | None = None
         where, params = [], []
         if not include_inactive:
             where.append("c.is_active")
+        if exact_code:
+            where.append("c.course_code = %s"); params.append(exact_code)
         if q:
-            where.append("(c.course_code ILIKE %s OR c.title ILIKE %s OR COALESCE(c.domains,'') ILIKE %s OR COALESCE(c.description,'') ILIKE %s)")
-            params += [f"%{q}%"] * 4
+            where.append("(c.course_code ILIKE %s OR c.title ILIKE %s OR COALESCE(c.domains,'') ILIKE %s OR COALESCE(c.description,'') ILIKE %s OR COALESCE(c.department,'') ILIKE %s)")
+            params += [f"%{q}%"] * 5
         if category:
             where.append("c.category = %s"); params.append(category)
         if offered_only:
             where.append("NOT c.catalog_only")
         cur.execute(
-            f"""SELECT c.course_code, c.title, c.credits, c.slot, c.lab_slot, c.category, c.domains, c.description,
+            f"""WITH enr AS (
+                    SELECT course_code, COUNT(*) AS seats_taken
+                      FROM enrollments WHERE term=%s AND status='registered'
+                     GROUP BY course_code
+                ),
+                pre AS (
+                    SELECT course_code, array_agg(prereq_code ORDER BY prereq_code) AS prerequisites
+                      FROM course_prerequisites
+                     GROUP BY course_code
+                )
+                SELECT c.course_code, c.title, c.credits, c.slot, c.lab_slot, c.category, c.domains, c.description,
                        c.instructor, c.capacity, c.is_active, c.catalog_only, c.department, c.room, c.lab_room, c.offering_source, c.description_source, c.staffing_source,
-                       (SELECT COUNT(*) FROM enrollments e WHERE e.course_code=c.course_code AND e.term=%s AND e.status='registered') AS seats_taken,
-                       COALESCE((SELECT array_agg(p.prereq_code ORDER BY p.prereq_code) FROM course_prerequisites p WHERE p.course_code=c.course_code), '{{}}') AS prerequisites
-                FROM courses c {('WHERE ' + ' AND '.join(where)) if where else ''} ORDER BY c.course_code""", [term] + params)
+                       COALESCE(enr.seats_taken, 0) AS seats_taken,
+                       COALESCE(pre.prerequisites, '{{}}') AS prerequisites
+                FROM courses c
+                LEFT JOIN enr ON enr.course_code = c.course_code
+                LEFT JOIN pre ON pre.course_code = c.course_code
+                {('WHERE ' + ' AND '.join(where)) if where else ''} ORDER BY c.course_code""", [term] + params)
         rows = [dict(r) for r in cur.fetchall()]
         sid = actor.resolve_student(student_id, "academic") if (actor.is_student or student_id) else None
         passed, regs = (_passed(cur, sid), {c["course_code"] for c in _registered(cur, sid, term)}) if sid else (set(), set())
         from app import seed_catalogue
+        out = []
+        dept_filter = (department or "").strip().lower()
         for r in rows:
+            r["department"] = seed_catalogue.owning_department(r["course_code"], r.get("department"))
+            if dept_filter and dept_filter not in (r["department"] or "").lower():
+                continue
             r["seats_left"] = max(0, r["capacity"] - r["seats_taken"])
             if not r["description"]:                  # every course shows a description, even before one has been stored
                 r["description"] = seed_catalogue.default_description(r, r["prerequisites"], [])
@@ -163,12 +184,14 @@ def list_courses(actor: Actor, q: str | None = None, category: str | None = None
                 r["student_status"] = ("registered" if r["course_code"] in regs else "completed" if r["course_code"] in passed
                                        else "not_offered" if r["catalog_only"] else "blocked_prerequisites" if missing else "full" if r["seats_left"] == 0 else "available")
                 r["missing_prerequisites"] = missing
-        return rows
+            out.append(r)
+        return out
 
 
 def get_course(actor: Actor, code: str, student_id: str | None = None) -> dict:
     """Course details: the catalogue entry (official where available) kept apart from this term's offering, plus the student's own record."""
-    rows = [c for c in list_courses(actor, student_id=student_id, include_inactive=actor.has_scope("academic")) if c["course_code"] == (code or "").upper().strip()]
+    norm_code = (code or "").upper().strip()
+    rows = list_courses(actor, student_id=student_id, include_inactive=actor.has_scope("academic"), exact_code=norm_code)
     if not rows:
         raise NotFound(f"Course '{code}' does not exist.")
     course = rows[0]
@@ -300,9 +323,11 @@ def my_registrations(actor: Actor, student_id: str | None = None) -> dict:
 
 
 def academic_record(actor: Actor, student_id: str | None = None) -> dict:
-    """Transcript with every attempt, term GPAs and the CGPA on the official scale (latest attempt counts; W/I/E/P not in the GPA)."""
+    """Transcript with every attempt, term GPAs, running cumulative CGPA, and ongoing current-term registrations
+    (latest attempt counts; W/I/E/P not in the GPA; ongoing term has no final grades or completed GPA)."""
     sid = actor.resolve_student(student_id, "academic")
     with db.tx() as cur:
+        term_now = _term(cur)
         cur.execute("""SELECT h.course_code, c.title, c.credits, h.grade, h.term, h.attempt, h.source FROM course_history h
                        JOIN courses c USING (course_code) WHERE h.user_id=%s""", (sid,))
         rows = [dict(r) for r in cur.fetchall()]
@@ -311,20 +336,92 @@ def academic_record(actor: Actor, student_id: str | None = None) -> dict:
             r["counted"] = counted.get(r["course_code"], {}).get("attempt") == r["attempt"]
             r["grade_points"] = GRADE_POINTS.get(r["grade"])
             r["repeated"] = not r["counted"] and r["grade"] not in NOT_COUNTED
+            r["status"] = "completed"
         rows.sort(key=lambda r: (term_key(r["term"]), r["course_code"], r["attempt"]))
-        terms: dict[str, list[dict]] = {}
+        terms_map: dict[str, list[dict]] = {}
         for r in rows:
-            terms.setdefault(r["term"] or "Earlier", []).append(r)
+            terms_map.setdefault(r["term"] or "Earlier", []).append(r)
+
+        # Build chronological completed term summaries with running cumulative CGPA
+        term_list: list[dict] = []
+        seen_latest: dict[str, dict] = {}
+        for idx, (t, rs) in enumerate(terms_map.items(), start=1):
+            for r in rs:
+                if r["grade"] not in NOT_COUNTED:
+                    prev = seen_latest.get(r["course_code"])
+                    if prev is None or r["attempt"] >= prev["attempt"]:
+                        seen_latest[r["course_code"]] = r
+            cum_gpa_rows = [x for x in seen_latest.values() if x["grade"] in GRADE_POINTS]
+            cum_earned = sum(x["credits"] for x in seen_latest.values() if x["grade"] in SATISFIED)
+            term_gpa_rows = [r for r in rs if r["grade"] in GRADE_POINTS]
+            term_list.append({
+                "semester_number": idx,
+                "term": t,
+                "status": "completed",
+                "gpa": _gpa(term_gpa_rows),
+                "cumulative_cgpa": _gpa(cum_gpa_rows),
+                "credits": sum(r["credits"] for r in term_gpa_rows),
+                "earned_credits": sum(r["credits"] for r in rs if r["grade"] in SATISFIED),
+                "accumulated_credits": cum_earned,
+                "courses": rs,
+            })
+
+        # Current ongoing semester (e.g. Fall 2026) from registered enrollments — no final grades or completed GPA
+        regs = _registered(cur, sid, term_now)
+        in_progress_courses = [{
+            "course_code": c["course_code"],
+            "title": c["title"],
+            "credits": c["credits"],
+            "grade": None,
+            "grade_points": None,
+            "term": term_now,
+            "attempt": None,
+            "source": "enrollment",
+            "counted": False,
+            "repeated": False,
+            "status": "in_progress",
+            "slot": c.get("slot"),
+            "lab_slot": c.get("lab_slot"),
+        } for c in regs]
+        in_progress_credits = sum(c["credits"] for c in in_progress_courses)
+        if in_progress_courses and term_now not in terms_map:
+            term_list.append({
+                "semester_number": len(term_list) + 1,
+                "term": term_now,
+                "status": "in_progress",
+                "gpa": None,
+                "cumulative_cgpa": None,
+                "credits": in_progress_credits,
+                "earned_credits": 0,
+                "accumulated_credits": sum(r["credits"] for r in rows if r["counted"] and r["grade"] in SATISFIED),
+                "courses": in_progress_courses,
+            })
+
         gpa_rows = [r for r in rows if r["counted"] and r["grade"] in GRADE_POINTS]
-        cur.execute("SELECT program, current_semester, interests, allergies FROM student_profiles WHERE user_id=%s", (sid,))
+        credits_earned = sum(r["credits"] for r in rows if r["counted"] and r["grade"] in SATISFIED)
+        cur.execute("""SELECT program, current_semester, admission_batch, enrollment_status, interests, allergies, is_demo
+                       FROM student_profiles WHERE user_id=%s""", (sid,))
         prof = cur.fetchone() or {}
-        return {"student_id": sid, "history": rows, "cgpa": _gpa(gpa_rows),
-                "credits_earned": sum(r["credits"] for r in rows if r["counted"] and r["grade"] in SATISFIED),
-                "gpa_credits": sum(r["credits"] for r in gpa_rows),
-                "terms": [{"term": t, "gpa": _gpa([r for r in rs if r["grade"] in GRADE_POINTS]),
-                           "credits": sum(r["credits"] for r in rs if r["grade"] in GRADE_POINTS), "courses": rs} for t, rs in terms.items()],
-                "unofficial": any(r["source"] != "registrar" for r in rows),
-                "grading_scale": GRADE_POINTS, "profile": dict(prof)}
+        source_counts = {k: sum(1 for r in rows if r["source"] == k) for k in ("registrar", "seed", "synthetic")}
+        unofficial = any(r["source"] != "registrar" for r in rows)
+        return {
+            "student_id": sid,
+            "current_term": term_now,
+            "history": rows,
+            "in_progress_courses": in_progress_courses,
+            "cgpa": _gpa(gpa_rows),
+            "credits_earned": credits_earned,
+            "accumulated_credits": credits_earned,
+            "in_progress_credits": in_progress_credits,
+            "gpa_credits": sum(r["credits"] for r in gpa_rows),
+            "terms": term_list,
+            "unofficial": unofficial,
+            "is_demo_record": unofficial,
+            "record_source_label": "Illustrative demonstration record (not an official GIKI transcript)" if unofficial else "Registrar verified academic record",
+            "source_counts": source_counts,
+            "grading_scale": GRADE_POINTS,
+            "profile": dict(prof),
+        }
 
 
 def _gpa(rows: list[dict]) -> float | None:

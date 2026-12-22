@@ -393,5 +393,18 @@ CONFIRM_WORDS = {"yes", "y", "yep", "yeah", "confirm", "confirmed", "ok", "okay"
 DECLINE_WORDS = {"no", "n", "nope", "cancel", "stop", "dont", "don't", "never mind", "nevermind", "no thanks", "abort"}
 
 
-# Global singleton instance
-central_orchestrator = CentralOrchestrator()
+# Lazy singleton instance (avoids eager ADK/GenAI initialization on non-AI requests & serverless cold starts)
+_orchestrator_instance: Optional[CentralOrchestrator] = None
+
+
+def get_orchestrator() -> CentralOrchestrator:
+    global _orchestrator_instance
+    if _orchestrator_instance is None:
+        _orchestrator_instance = CentralOrchestrator()
+    return _orchestrator_instance
+
+
+def __getattr__(name: str):
+    if name == "central_orchestrator":
+        return get_orchestrator()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

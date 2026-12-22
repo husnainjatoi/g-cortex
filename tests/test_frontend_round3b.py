@@ -84,26 +84,31 @@ def test_student_mess_page_estimate_invoices_deposit_and_attendance(server, mode
     today = clock.today(); prev_last = today.replace(day=1) - datetime.timedelta(days=1)
     for uid in ("2024405", "2024668", "2024662"):
         eat(uid, today.replace(day=1)); eat(uid, prev_last.replace(day=3))
+    for meal, price in (("breakfast", 100), ("lunch", 200), ("dinner", 150)):
+        billing.set_rate(actors["mess"], meal, price, "2026-01-01")
     billing.add_expense(actors["mess"], today.strftime("%Y-%m"), 3000, "test"); billing.add_expense(actors["mess"], prev_last.strftime("%Y-%m"), 3000, "test")
     billing.generate_monthly_invoices(actors["mess"], prev_last.strftime("%Y-%m"))
     for i, m in enumerate(("breakfast", "lunch", "dinner")):
         eat("2024405", today - datetime.timedelta(days=2), m)
     inv = billing.my_invoices(actors["s1"])[0]
     empty = (today.replace(day=1) - datetime.timedelta(days=130)).strftime("%Y-%m")
-    est = billing.estimate_bill(actors["s1"])["amount_pkr"]                                    # days-based share computed by the backend
+    est = billing.estimate_bill(actors["s1"])["estimated_bill_pkr"]
     run(server, "u2024405@giki.edu.pk", mode, "student_mess", {"disclaimer": billing.ESTIMATE_DISCLAIMER, "estimate": f"{est:,.0f}", "invoice_no": inv["invoice_no"], "empty_month": empty})
 
 
 @pytest.fixture
 def planner_data(actors):
+    from app import seed_academic, standard_curriculum
     text = "<<PAGE 47>>\n" + FCSE + X.AI + "\n" + X.MINOR + "\nSchool of Management Sciences\n" + X.MS
     drop_2025_source()
     with db.tx() as cur:
+        cur.execute("UPDATE student_profiles SET program_id=NULL")
         cur.execute("DELETE FROM program_courses"); cur.execute("DELETE FROM academic_programs")
         cur.execute("INSERT INTO knowledge_sources (url, title, doc_type, status, full_text) VALUES (%s,'Undergraduate Prospectus 2025','pdf','active',%s) ON CONFLICT (url) DO UPDATE SET full_text=EXCLUDED.full_text, status='active'", (URL, text))
     curriculum.import_prospectus_2025(actors["acad"])
     with db.tx() as cur:   # the excerpt holds semesters 1-2 only: a second-semester student has courses completed AND in progress
         cur.execute("UPDATE student_profiles SET current_semester=2 WHERE user_id='2024405'")
+        cur.execute("DELETE FROM course_history WHERE user_id='2024405'")
     curriculum.init_demo_progress(actors["acad"], ["2024405"], "BSAI")
     yield
     with db.tx() as cur:
@@ -116,6 +121,9 @@ def planner_data(actors):
     drop_2025_source()
     with db.tx() as cur:
         cur.execute("DELETE FROM degree_minors WHERE minor_name='Management for Engineers'"); cur.execute("UPDATE knowledge_sources SET status='active' WHERE url ~ 'UG_Prospectus_2021'")
+        prog = standard_curriculum.ensure_standard_bsce_plan(cur)
+        cur.execute("UPDATE student_profiles SET program_id=%s WHERE user_id IN ('2024405','2024668','2024662')", (prog["program_id"],))
+    seed_academic.seed_bsce_demo_records()
 
 
 @pytest.mark.parametrize("mode", MODES)

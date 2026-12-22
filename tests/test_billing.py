@@ -44,104 +44,100 @@ DISCLAIMER = ("This is an estimated mess bill: the month's total food expenditur
               "Your actual monthly bill may differ. This estimate is provided only to help you understand and plan your expected expenses.")
 
 
-def test_estimate_shares_the_months_expenditure_by_days_in(actors, at):
-    """Owner decision 2026-12-12: share = month's food expenditure x your days in / all students' days in."""
+def test_estimate_uses_configured_meal_prices_and_hides_actual_until_finalized(actors, at):
+    """Dynamic estimate: Σ (Valid Meal IN Count × Admin Meal Price). Actual bill remains hidden until finalization."""
     adm = actors["mess"]
+    rates(actors, b=100, l=250, d=200)
     billing.add_expense(adm, "2026-11", 3_000_000, "total November food expenditure")
     billing.add_expense(adm, "2026-10", 9_999_999, "previous month - must not leak into November")
     for uid in ("2024405", "2024668", "2024662"):
         eat(uid, NOV.replace(day=2), "lunch")
-    eat("2024405", NOV.replace(day=2), "dinner"); eat("2024405", NOV.replace(day=3), "lunch")          # s1: two days in (two meals on day 2 = one day)
+    eat("2024405", NOV.replace(day=2), "dinner"); eat("2024405", NOV.replace(day=3), "lunch")          # s1: 2 lunches + 1 dinner = 700
     est = billing.estimate_bill(actors["s1"])
-    assert est["kind"] == "estimate" and est["billing_period"]["month"] == "2026-11" and est["estimate_basis"] == "actual"
-    assert est["total_food_expenditure_pkr"] == 3_000_000 and est["students_using_mess"] == 3 and est["student_days_total"] == 4
-    assert est["cost_per_day_pkr"] == 750_000.0 and est["days_consumed"] == 2 and est["amount_pkr"] == 1_500_000.0
-    assert est["disclaimer"] == DISCLAIMER and "ESTIMATE (not an invoice)" in est["explanation"] and "2 day(s) in x PKR 750,000.00 per day = PKR 1,500,000.00" in est["explanation"]
-    assert est["invoice"] is None
-    others = [billing.estimate_bill(actors[k])["amount_pkr"] for k in ("s2", "s3")]
-    assert others == [750_000.0, 750_000.0] and est["amount_pkr"] + sum(others) == 3_000_000                 # shares add up to the expenditure
-    assert billing.month_cost_summary(actors["s1"], "2026-10")["student_days_total"] == 0               # October has its own days
+    assert est["kind"] == "estimate" and est["billing_period"]["month"] == "2026-11" and est["billing_status"] == "estimated"
+    assert est["estimated_bill_pkr"] == 700.0 and est["amount_pkr"] == 700.0 and est["meals_total"] == 3
+    assert est["actual_bill_pkr"] is None and est["cost_per_in_pkr"] is None and est["finalized"] is False
+    assert "estimated mess bill" in est["disclaimer"].lower() and est["invoice"] is None
+    others = [billing.estimate_bill(actors[k])["estimated_bill_pkr"] for k in ("s2", "s3")]
+    assert others == [250.0, 250.0]
+    assert billing.month_cost_summary(actors["s1"], "2026-10")["total_monthly_in_count"] == 0           # October has its own INs
 
 
-def test_the_spec_example_3_million_over_1000_students():
+def test_the_spec_example_900k_over_3000_ins():
     from decimal import Decimal
-    assert (Decimal("3000000") / 1000).quantize(Decimal("0.01")) == Decimal("3000.00")                    # arithmetic of the requirement's worked example
+    assert (Decimal("900000") / 3000).quantize(Decimal("0.01")) == Decimal("300.00")
 
 
-def test_denominator_counts_distinct_verified_users_not_registered_students(actors, at):
+def test_denominator_counts_distinct_verified_meal_ins(actors, at):
+    rates(actors, b=100, l=250, d=200)
     billing.add_expense(actors["mess"], "2026-11", 900, "test")
-    assert billing.estimate_bill(actors["s1"])["students_using_mess"] == 0                                # three registered students, nobody ate
-    eat("2024405", NOV.replace(day=2), "lunch"); eat("2024405", NOV.replace(day=2), "lunch")              # duplicate row cannot add a second student or meal
+    assert billing.estimate_bill(actors["s1"])["meals_total"] == 0
+    eat("2024405", NOV.replace(day=2), "lunch"); eat("2024405", NOV.replace(day=2), "lunch")              # duplicate row cannot add a second IN
     est = billing.estimate_bill(actors["s1"])
-    assert est["students_using_mess"] == 1 and est["student_days_total"] == 1 and est["meals"]["lunch"] == 1 and est["amount_pkr"] == 900.0
-    assert billing.estimate_bill(actors["s3"])["amount_pkr"] == 0.0                                       # a student who never ate this month has nothing to pay
+    assert est["meals"]["lunch"] == 1 and est["meals_total"] == 1 and est["estimated_bill_pkr"] == 250.0
+    assert billing.estimate_bill(actors["s3"])["estimated_bill_pkr"] == 0.0                               # no meals consumed = 0
 
 
-def test_estimate_unavailable_until_any_expenditure_is_entered(actors, at):
+def test_estimate_unavailable_until_meal_prices_are_configured(actors, at):
     eat("2024405", NOV.replace(day=2), "lunch")
     est = billing.estimate_bill(actors["s1"])
-    assert est["amount_pkr"] is None and est["status"] == "unavailable" and "has not recorded any food expenditure" in est["explanation"] and est["disclaimer"] == DISCLAIMER
+    assert est["estimated_bill_pkr"] is None and est["amount_pkr"] is None and est["status"] == "unavailable"
+    assert "meal prices" in est["explanation"].lower()
     with pytest.raises(Forbidden):
         billing.add_expense(actors["s1"], "2026-11", 100, "x")
     with pytest.raises(Forbidden):
         billing.add_expense(actors["acad"], "2026-11", 100, "x")
     with pytest.raises(ValidationFailed):
-        billing.add_expense(actors["mess"], "2026-11", 0, "x")
+        billing.add_expense(actors["mess"], "2026-11", -1, "x")
 
 
-def test_without_this_months_expenditure_the_latest_cost_per_day_is_used(actors, at):
-    billing.add_expense(actors["mess"], "2026-09", 99_999, "older month, must not be used")
-    eat("2024662", datetime.date(2026, 9, 3), "lunch")
-    billing.add_expense(actors["mess"], "2026-10", 60_000, "october")
-    for d in (1, 2, 3):
-        eat("2024405", datetime.date(2026, 10, d), "lunch")
-    eat("2024668", datetime.date(2026, 10, 1), "dinner")                                               # October: 4 student-days -> 15,000 per day
+def test_finalize_month_requires_expenses_and_computes_cost_per_in(actors, at):
+    rates(actors, b=100, l=200, d=150)
     for d in (2, 3):
         eat("2024405", NOV.replace(day=d), "lunch")
-    est = billing.estimate_bill(actors["s1"])                                                          # November expenditure not recorded yet
-    assert (est["status"], est["estimate_basis"], est["basis_month"], est["cost_per_day_pkr"], est["amount_pkr"]) == ("estimated", "previous", "2026-10", 15_000.0, 30_000.0)
-    assert "based on the cost per day in 2026-10" in est["explanation"]
-    assert billing.estimate_bill(actors["s3"])["amount_pkr"] == 0.0                                    # no days in: nothing to pay
-    settings.update(actors["mess"], "mess_billing_mode", "shared_cost")
-    at(2026, 12, 2)
-    with pytest.raises(RuleViolation) as e:                                                            # invoices never use another month's cost
-        billing.generate_monthly_invoices(actors["mess"], "2026-11")
+    eat("2024668", NOV.replace(day=2), "dinner")
+    est_before = billing.estimate_bill(actors["s1"], month="2026-11")
+    assert est_before["estimated_bill_pkr"] == 400.0 and est_before["actual_bill_pkr"] is None
+    with pytest.raises(RuleViolation) as e:
+        billing.finalize_month(actors["mess"], "2026-11")                                              # no expenses entered yet
     assert e.value.code == "expenses_missing"
-    billing.add_expense(actors["mess"], "2026-11", 10_000, "november")                                 # recorded: the month's own figure applies
-    est = billing.estimate_bill(actors["s1"], month="2026-11")
-    assert (est["estimate_basis"], est["amount_pkr"]) == ("actual", 10_000.0)
+    billing.add_expense(actors["mess"], "2026-11", 900, "november")                                    # 900 / 3 INs = 300/IN
+    billing.finalize_month(actors["mess"], "2026-11")
+    est_after = billing.estimate_bill(actors["s1"], month="2026-11")
+    assert est_after["kind"] == "finalized" and est_after["finalized"] is True
+    assert est_after["estimated_bill_pkr"] == 400.0 and est_after["actual_bill_pkr"] == 600.0 and est_after["cost_per_in_pkr"] == 300.0
+    assert billing.estimate_bill(actors["s3"], month="2026-11")["actual_bill_pkr"] == 0.0
 
 
-def test_shared_cost_invoice_charges_by_days_in(actors, at):
+def test_shared_cost_invoice_charges_by_meal_ins(actors, at):
     settings.update(actors["mess"], "mess_billing_mode", "shared_cost")
+    rates(actors, b=100, l=150, d=150)
     billing.add_expense(actors["mess"], "2026-11", 1_000, "food")
     for d in (2, 3, 4):
         eat("2024405", NOV.replace(day=d), "lunch")
     eat("2024668", NOV.replace(day=2), "lunch")
-    eat("2024662", NOV.replace(day=2), "lunch")                                                        # 5 student-days -> 200 per day
-    live = {k: billing.estimate_bill(actors[k], month="2026-11")["amount_pkr"] for k in ("s1", "s2", "s3")}
-    assert live == {"s1": 600.0, "s2": 200.0, "s3": 200.0}
+    eat("2024662", NOV.replace(day=2), "lunch")                                                        # 5 valid INs -> 200 per IN
     at(2026, 12, 2)
     billing.generate_monthly_invoices(actors["mess"], "2026-11")
     totals = {k: billing.my_invoices(actors[k])[0]["total_pkr"] for k in ("s1", "s2", "s3")}
-    assert totals == live and sum(totals.values()) == 1_000                                            # invoice = estimate, shares add up
+    assert totals == {"s1": 600.0, "s2": 200.0, "s3": 200.0} and sum(totals.values()) == 1_000
     line = billing.my_invoices(actors["s1"])[0]["lines"][0]
-    assert line["count"] == 3 and line["rate_pkr"] == 200.0 and line["student_days_total"] == 5
+    assert line["count"] == 3 and line["rate_pkr"] == 200.0 and line["total_monthly_in_count"] == 5
 
 
 def test_shared_cost_invoice_matches_the_formula_and_is_final(actors, at):
     settings.update(actors["mess"], "mess_billing_mode", "shared_cost")
+    rates(actors, b=100, l=200, d=200)
     billing.add_expense(actors["mess"], "2026-11", 600, "food")
-    eat("2024405", NOV.replace(day=2), "lunch"); eat("2024668", NOV.replace(day=2), "lunch")                # 2 users -> 300 each; s3 never ate
+    eat("2024405", NOV.replace(day=2), "lunch"); eat("2024668", NOV.replace(day=2), "lunch")           # 2 INs -> 300/IN; s3 never ate
     at(2026, 12, 2)
-    live = billing.estimate_bill(actors["s1"], month="2026-11")["amount_pkr"]
-    assert live == 300.0
     r = billing.generate_monthly_invoices(actors["mess"], "2026-11")
     assert r["created"] == 2 and billing.my_invoices(actors["s3"]) == []
     inv = billing.my_invoices(actors["s1"])[0]
-    assert inv["total_pkr"] == 300.0 and inv["lines"][0]["student_days_total"] == 2 and inv["lines"][0]["total_food_expenditure_pkr"] == 600.0
+    assert inv["total_pkr"] == 300.0 and inv["cost_per_in_pkr"] == 300.0 and inv["total_in_count"] == 1 and inv["lines"][0]["total_monthly_in_count"] == 2
     est = billing.estimate_bill(actors["s1"], month="2026-11")
-    assert est["kind"] == "finalized" and est["amount_pkr"] == 300.0 and est["invoice"]["invoice_no"] == inv["invoice_no"]       # estimate and invoice are separate things
+    assert est["kind"] == "finalized" and est["actual_bill_pkr"] == 300.0 and est["estimated_bill_pkr"] == 200.0
+    assert est["invoice"]["invoice_no"] == inv["invoice_no"]
     with pytest.raises(RuleViolation) as e:
         billing.add_expense(actors["mess"], "2026-11", 50, "late entry")
     assert e.value.code == "period_closed"
@@ -169,6 +165,7 @@ def test_per_day_mode_invoices_charge_each_day_once(actors, at):
     assert inv["days_count"] == 2 and inv["total_pkr"] == 600.0
 
 def test_duplicate_and_invalid_scans_are_never_billed(actors, at):
+    rates(actors, b=100, l=250, d=200)
     billing.add_expense(actors["mess"], "2026-11", 1000, "food")
     qr = mess.generate_qr(actors["s1"], "lunch")
     mess.verify_entry(actors["mess"], qr["payload"], "lunch")
@@ -180,7 +177,7 @@ def test_duplicate_and_invalid_scans_are_never_billed(actors, at):
     with pytest.raises(RuleViolation):
         mess.verify_entry(actors["mess"], "GCQR:2024405:lunch:00000000", "lunch")                         # forged
     est = billing.estimate_bill(actors["s1"])
-    assert est["meals"]["lunch"] == 1 and est["students_using_mess"] == 1 and est["amount_pkr"] == 1000.0
+    assert est["meals"]["lunch"] == 1 and est["meals_total"] == 1 and est["estimated_bill_pkr"] == 250.0
 
 def test_rate_changes_apply_prospectively_and_require_scope(actors, at):
     with pytest.raises(Forbidden):
@@ -368,6 +365,14 @@ def test_final_clearance_settlement(actors, at):
     for day in (3, 4):
         eat("2024405", datetime.date(2026, 12, day), "dinner")                    # December consumption, not yet invoiced (2 x 100)
     s1, adm = actors["s1"], actors["mess"]
+    # Active (non-graduating) student is denied final clearance
+    with pytest.raises(Forbidden):
+        billing.clearance_preview(s1)
+    with pytest.raises(Forbidden):
+        billing.request_clearance(s1)
+    # Mark student as graduating to exercise graduation clearance workflow
+    with db.tx() as cur:
+        cur.execute("UPDATE student_profiles SET enrollment_status='graduating' WHERE user_id='2024405'")
     prev = billing.clearance_preview(s1)
     assert prev["deposit_balance_pkr"] == 15000 and prev["outstanding_invoices_pkr"] == 360 and prev["uninvoiced_consumption_pkr"] == 200
     assert prev["refundable_pkr"] == 15000 - 560 and prev["additional_due_pkr"] == 0
@@ -400,6 +405,8 @@ def test_clearance_with_dues_exceeding_deposit(actors, at):
     at(2026, 12, 2)
     billing.generate_monthly_invoices(actors["mess"], "2026-11")
     s1, adm = actors["s1"], actors["mess"]
+    with db.tx() as cur:
+        cur.execute("UPDATE student_profiles SET enrollment_status='graduating' WHERE user_id='2024405'")
     cid = billing.request_clearance(s1)["clearance_id"]
     billing.review_clearance(adm, cid, True)
     out = billing.settle_clearance(adm, cid)
@@ -411,7 +418,7 @@ def test_clearance_blocked_by_unverified_receipts(actors, at):
     no = _invoiced(actors, at)
     adm = actors["mess"]
     billing.submit_payment(actors["s1"], no, 100, "BANK-77")
-    cid = billing.request_clearance(actors["s1"])["clearance_id"]
+    cid = billing.request_clearance(adm, student_id="2024405")["clearance_id"]
     billing.review_clearance(adm, cid, True)
     with pytest.raises(RuleViolation) as e:
         billing.settle_clearance(adm, cid)
