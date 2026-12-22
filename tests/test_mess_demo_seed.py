@@ -97,3 +97,38 @@ def test_mess_demo_seed_end_to_end_and_idempotent(actors, at):
     assert db.query_one("SELECT COUNT(*) AS n FROM mess_expenses")["n"] == before_exps
     # Admin-updated breakfast rate for Dec is NOT overwritten
     assert billing.current_rates(actors["mess"])["effective_today"]["breakfast"] == 165.0
+
+
+def test_mess_demo_seed_backfills_mid_month_admin_rates(actors, at):
+    """When an administrator configured meal prices effective mid-December (e.g. 2026-12-20)
+    with no earlier rate, seed() extends their configured prices back to 2026-10-01 so
+    earlier December meals are priced cleanly instead of showing 'Prices not configured'."""
+    at(2026, 12, 22, 21, 58)
+    billing.set_rates_bulk(
+        actors["mess"],
+        {"breakfast": 200, "lunch": 325, "dinner": 325},
+        effective_from="2026-12-20",
+    )
+
+    res = seed_mess_demo.seed()
+    assert set(res["rates_backfilled"]) == {"breakfast", "lunch", "dinner"}
+
+    # Admin's configured prices (200 / 325 / 325) are preserved across the entire month
+    rates = billing.current_rates(actors["mess"])["effective_today"]
+    assert rates["breakfast"] == 200.0 and rates["lunch"] == 325.0 and rates["dinner"] == 325.0
+
+    dec_bill = billing.estimate_bill(actors["s3"], month="2026-12")
+    assert dec_bill["missing_rates"] == []
+    assert dec_bill["estimated_bill_pkr"] is not None
+    expected = (
+        dec_bill["meals"]["breakfast"] * 200.0
+        + dec_bill["meals"]["lunch"] * 325.0
+        + dec_bill["meals"]["dinner"] * 325.0
+    )
+    assert dec_bill["estimated_bill_pkr"] == expected
+    assert all(line["rate_pkr"] is not None for line in dec_bill["lines"])
+
+    # Second run is a clean no-op
+    res2 = seed_mess_demo.seed()
+    assert res2["rates_backfilled"] == []
+    assert res2["rates_created"] == []

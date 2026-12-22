@@ -159,19 +159,43 @@ def seed(
     inserted_by_month = {"2026-10": 0, "2026-11": 0, "2026-12": 0}
     rates_created: list[str] = []
 
-    # 1. Seed demonstration meal prices ONLY for meal categories that have no configured rate yet.
-    existing_rate_meals = {r["meal_type"] for r in db.query("SELECT DISTINCT meal_type FROM mess_rates")}
+    # 1. Seed meal prices for categories with no configured rate yet.
+    #    If an administrator already configured a meal price whose earliest effective_from is after
+    #    DEMO_RATES_EFFECTIVE_FROM (e.g. mid-December), extend that configured price back to
+    #    DEMO_RATES_EFFECTIVE_FROM so earlier meals in the billing month are never left unpriced.
+    eff_start = datetime.date.fromisoformat(DEMO_RATES_EFFECTIVE_FROM)
+    rates_backfilled: list[str] = []
     for meal, price in DEMO_MEAL_PRICES_PKR.items():
-        if meal not in existing_rate_meals:
+        rows = db.query(
+            "SELECT rate_id, rate_pkr, effective_from, set_by FROM mess_rates WHERE meal_type=%s ORDER BY effective_from ASC",
+            (meal,),
+        )
+        if not rows:
             with db.tx() as cur:
                 cur.execute(
                     """INSERT INTO mess_rates (meal_type, rate_pkr, effective_from, set_by)
                        VALUES (%s, %s, %s, %s)
                        ON CONFLICT (meal_type, effective_from) DO NOTHING""",
-                    (meal, price, datetime.date.fromisoformat(DEMO_RATES_EFFECTIVE_FROM), admin.user_id),
+                    (meal, price, eff_start, admin.user_id),
                 )
                 if cur.rowcount:
                     rates_created.append(meal)
+        elif rows[0]["effective_from"] > eff_start:
+            earliest = rows[0]
+            with db.tx() as cur:
+                if len(rows) == 1:
+                    cur.execute(
+                        "UPDATE mess_rates SET effective_from=%s WHERE rate_id=%s",
+                        (eff_start, earliest["rate_id"]),
+                    )
+                else:
+                    cur.execute(
+                        """INSERT INTO mess_rates (meal_type, rate_pkr, effective_from, set_by)
+                           VALUES (%s, %s, %s, %s)
+                           ON CONFLICT (meal_type, effective_from) DO NOTHING""",
+                        (meal, earliest["rate_pkr"], eff_start, earliest["set_by"] or admin.user_id),
+                    )
+                rates_backfilled.append(meal)
 
     # 2. Seed realistic meal IN records for Oct 2026, Nov 2026, and Dec 1..cap_dec 2026.
     #    Skip any finalized month so finalized attendance totals are never mutated on rerun.
@@ -264,6 +288,7 @@ def seed(
     return {
         "students": present,
         "rates_created": rates_created,
+        "rates_backfilled": rates_backfilled,
         "attendance_inserted": inserted_by_month,
         "oct_expense_created": oct_created,
         "nov_expense_created": nov_created,

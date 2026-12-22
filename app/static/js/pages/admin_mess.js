@@ -76,7 +76,9 @@ async function billing(ctx) {
   const [rates, sum, dues] = await Promise.all([api.get('/api/mess/admin/rates'), api.get('/api/mess/admin/summary'), api.get('/api/mess/admin/dues')]);
   const wrap = h('div');
   const mode = h('select', null, [['shared_cost', 'Shared cost (food expenditure shared by days in)'], ['per_meal', 'Per meal (rate for breakfast/lunch/dinner)'], ['per_day', 'Per day (one daily rate)']].map(([v, t]) => h('option', { value: v, selected: v === rates.billing_mode }, t)));
-  const meal = select(['breakfast', 'lunch', 'dinner', 'daily'], rates.billing_mode === 'per_day' ? 'daily' : 'breakfast'); const rate = h('input', { type: 'number', min: 0, step: '0.01', placeholder: 'PKR' }); const eff = h('input', { type: 'date', value: addDays(0) });
+  const now = new Date();
+  const monthStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+  const meal = select(['breakfast', 'lunch', 'dinner', 'daily'], rates.billing_mode === 'per_day' ? 'daily' : 'breakfast'); const rate = h('input', { type: 'number', min: 0, step: '0.01', placeholder: 'PKR' }); const eff = h('input', { type: 'date', value: monthStart });
   wrap.append(h('div', { class: 'grid g4' }, h('div', { class: 'card stat' }, h('div', { class: 'l' }, 'Invoiced'), h('div', { class: 'v' }, money(sum.invoiced_pkr))), h('div', { class: 'card stat' }, h('div', { class: 'l' }, 'Collected'), h('div', { class: 'v' }, money(sum.collected_pkr))),
     h('div', { class: 'card stat' }, h('div', { class: 'l' }, 'Outstanding'), h('div', { class: 'v' }, money(sum.outstanding_pkr))), h('div', { class: 'card stat' }, h('div', { class: 'l' }, 'Deposits held'), h('div', { class: 'v' }, money(sum.deposits_held_pkr)))));
   wrap.append(h('div', { class: 'card' }, h('h2', null, 'Mess charges'), rates.configured ? null : h('div', { class: 'alert warn' }, 'Rates for the current billing mode are not set yet, so invoices cannot be calculated.'),
