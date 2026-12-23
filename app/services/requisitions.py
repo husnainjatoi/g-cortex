@@ -206,7 +206,7 @@ def _next_free(cur, v: dict, start: datetime.datetime, hours: float) -> str | No
         cands.append(t); t += datetime.timedelta(minutes=30)
     cands.sort(key=lambda c: (c < start, abs((c - start).total_seconds())))
     for c in cands:
-        cur.execute("""SELECT 1 FROM bookings WHERE venue_id=%s AND status IN ('approved','pending','checked_in') AND tsrange(start_ts,end_ts) && tsrange(%s,%s)""",
+        cur.execute("""SELECT 1 FROM bookings WHERE venue_id=%s AND status IN ('approved','pending','checked_in') AND start_ts IS NOT NULL AND end_ts IS NOT NULL AND tsrange(start_ts,end_ts) && tsrange(%s,%s)""",
                     (v["venue_id"], c, c + dur))
         if not cur.fetchone():
             return c.strftime("%H:%M")
@@ -258,7 +258,7 @@ def recommend_venue(actor: Actor, description: str, attendees: int, facilities: 
                 if not _open(v, *window):
                     excluded.append({"venue_id": v["venue_id"], "name": name, "reason": f"closed at that time (open {v['open_from'].strftime('%H:%M')}-{v['open_until'].strftime('%H:%M')})"})
                     continue
-                cur.execute("""SELECT 1 FROM bookings WHERE venue_id=%s AND status IN ('approved','pending','checked_in') AND tsrange(start_ts,end_ts) && tsrange(%s,%s)""",
+                cur.execute("""SELECT 1 FROM bookings WHERE venue_id=%s AND status IN ('approved','pending','checked_in') AND start_ts IS NOT NULL AND end_ts IS NOT NULL AND tsrange(start_ts,end_ts) && tsrange(%s,%s)""",
                             (v["venue_id"], *window))
                 if cur.fetchone():
                     excluded.append({"venue_id": v["venue_id"], "name": name, "reason": "already booked at that time",
@@ -424,7 +424,7 @@ def submit_requisition(actor: Actor, venue_id: str, event_title: str, booking_da
         if cur.fetchone()["n"] >= max_open:
             raise RuleViolation(f"You already have {max_open} reservations awaiting approval. Please wait for a decision before submitting more.")
         cur.execute("""SELECT 1 FROM bookings WHERE venue_id=%s AND status IN ('approved','pending','checked_in')
-                       AND tsrange(start_ts,end_ts) && tsrange(%s,%s)""", (v["venue_id"], start_dt, end_dt))
+                       AND start_ts IS NOT NULL AND end_ts IS NOT NULL AND tsrange(start_ts,end_ts) && tsrange(%s,%s)""", (v["venue_id"], start_dt, end_dt))
         if cur.fetchone():
             raise RuleViolation(f"{v['name']} is already reserved during {t.strftime('%H:%M')}-{end_dt.strftime('%H:%M')} on {d}.", code="venue_conflict")
         first_approver = advisor_name if (soc and advisor_id) else "Directorate of Student Affairs"
@@ -528,7 +528,7 @@ def review_requisition(actor: Actor, requisition_id: str, action: str, comments:
             start_dt = datetime.datetime.combine(r["booking_date"], clock.parse_time(r["start_time"]))
             end_dt = start_dt + datetime.timedelta(hours=float(r["duration_hours"]))
             cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (r["venue_id"],))
-            cur.execute("""SELECT 1 FROM bookings WHERE venue_id=%s AND status IN ('approved','checked_in') AND tsrange(start_ts,end_ts) && tsrange(%s,%s)""",
+            cur.execute("""SELECT 1 FROM bookings WHERE venue_id=%s AND status IN ('approved','checked_in') AND start_ts IS NOT NULL AND end_ts IS NOT NULL AND tsrange(start_ts,end_ts) && tsrange(%s,%s)""",
                         (r["venue_id"], start_dt, end_dt))
             if cur.fetchone():
                 raise RuleViolation(f"{r['venue_name']} was booked by someone else for that slot; the requisition cannot be approved. Reject it or ask the applicant to re-apply.", code="venue_conflict")

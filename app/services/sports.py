@@ -119,12 +119,12 @@ def book(actor: Actor, facility_id: str, date: str, start_time: str, duration_ho
         used_w = _used_hours(cur, sid, monday, monday + datetime.timedelta(days=6))
         if used_w + dur > weekly:
             raise RuleViolation(f"Weekly fair-use quota exceeded: {used_w:g}h used this week; limit is {weekly:g}h ({max(0, weekly - used_w):g}h left).", code="weekly_quota")
-        cur.execute("""SELECT 1 FROM bookings WHERE user_id=%s AND status IN ('approved','pending','checked_in') AND tsrange(start_ts,end_ts) && tsrange(%s,%s)""",
+        cur.execute("""SELECT 1 FROM bookings WHERE user_id=%s AND status IN ('approved','pending','checked_in') AND start_ts IS NOT NULL AND end_ts IS NOT NULL AND tsrange(start_ts,end_ts) && tsrange(%s,%s)""",
                     (sid, start_dt, end_dt))
         if cur.fetchone():
             raise RuleViolation("You already have another booking that overlaps this time.", code="self_overlap")
         cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (v["venue_id"],))
-        cur.execute("""SELECT COUNT(*) AS n FROM bookings WHERE venue_id=%s AND status IN ('approved','pending','checked_in') AND tsrange(start_ts,end_ts) && tsrange(%s,%s)""",
+        cur.execute("""SELECT COUNT(*) AS n FROM bookings WHERE venue_id=%s AND status IN ('approved','pending','checked_in') AND start_ts IS NOT NULL AND end_ts IS NOT NULL AND tsrange(start_ts,end_ts) && tsrange(%s,%s)""",
                     (v["venue_id"], start_dt, end_dt))
         if cur.fetchone()["n"] >= (1 if v["exclusive"] else v["capacity"]):
             raise RuleViolation(f"{v['name']} is already {'booked' if v['exclusive'] else 'full'} for that time.", code="slot_taken")

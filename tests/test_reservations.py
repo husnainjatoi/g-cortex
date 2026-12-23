@@ -209,3 +209,31 @@ def test_admin_society_changes_reach_the_student_form_the_assistant_and_survive_
     societies.update_society(actors["req"], sid("ACM"), description="Edited by an administrator")
     societies.import_official(actors["req"], html_override=PAGE)
     assert societies.get_society(sid("ACM"))["description"] == "Edited by an administrator"
+
+
+def test_null_timestamp_bookings_never_block_sports_or_requisitions(actors):
+    """Legacy/seeded bookings with NULL start_ts/end_ts must not turn tsrange(NULL, NULL) into an
+    infinite (-infinity, +infinity) blocker on sports slots or venue requisitions."""
+    from pathlib import Path
+    from app.services import sports
+
+    with db.tx() as cur:
+        cur.execute("""INSERT INTO bookings (booking_code, venue_id, user_id, booking_time, booking_date, start_time, duration_hours, status, checkin_token, checkin_status, source)
+                       VALUES ('BK-SPT-NULL', 'SPORTS_C1', '2024405', now(), CURRENT_DATE, '14:00', 1.0, 'approved', 'CHK-4821', 'checked_in', 'sports_reservation'),
+                              ('BK-AUD-NULL', 'AHA_AUDI',  '2024668', now(), CURRENT_DATE + 1, '10:00', 3.0, 'pending', 'CHK-9104', 'pending_checkin', 'society_requisition')""")
+
+    # Even before backfill, NULL start_ts/end_ts rows must not falsely block future sports or venue bookings.
+    spt = sports.book(actors["s1"], "SPORTS_C1", day(2), "10:00", 1.0)
+    assert spt["ok"] is True
+    req = rq.submit_requisition(actors["s1"], "AHA_AUDI", "Tech Symposium", day(10), "14:00", 2.0, 100, "annual talk", reservation_type="individual")
+    assert req["ok"] is True
+    rec = rq.recommend_venue(actors["s1"], "annual conference with stage", 300, "", day(10), "10:00", 2.0)
+    assert any(v["venue_id"] == "AHA_AUDI" for v in rec["recommendations"])
+
+    # Migration 020 cleanly backfills start_ts, end_ts, and slot_key on NULL-timestamp rows.
+    sql = (Path(__file__).resolve().parent.parent / "migrations" / "020_fix_null_booking_timestamps.sql").read_text()
+    with db.tx() as cur:
+        cur.execute(sql)
+    rows = db.query("SELECT booking_code, start_ts, end_ts, slot_key FROM bookings WHERE booking_code IN ('BK-SPT-NULL', 'BK-AUD-NULL') ORDER BY booking_code")
+    assert len(rows) == 2
+    assert all(r["start_ts"] is not None and r["end_ts"] is not None and r["slot_key"] is not None for r in rows)
