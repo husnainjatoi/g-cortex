@@ -7,6 +7,12 @@ asking the assistant to do the same thing for them.
 > **One backend, two interfaces.** The portal pages and the assistant call the *same* service layer, authenticated by the *same* session,
 > authorised by the *same* RBAC rules, writing to the *same* PostgreSQL database. There is no second implementation of any rule.
 
+## Promo Video
+
+[![Watch the G-Cortex Promo Video](docs/media/promo-thumbnail.png)](docs/media/G_Cortex_Promo_Video.mp4)
+
+> Click the preview above to open [`docs/media/G_Cortex_Promo_Video.mp4`](docs/media/G_Cortex_Promo_Video.mp4) (0:54, 1080p), or [download the video directly](https://raw.githubusercontent.com/husnainjatoi/g-cortex/main/docs/media/G_Cortex_Promo_Video.mp4).
+
 ```
  Browser (SPA)                          Chat widget (every page)
       │  cookie session                       │  cookie session

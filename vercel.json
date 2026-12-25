@@ -3,7 +3,7 @@
   "functions": {
     "main.py": {
       "maxDuration": 300,
-      "excludeFiles": "{tests/**,.pytest_cache/**,presentations/**,.agents/**,CODEX_PROGRESS.md,migrations/ROLLBACK.md}"
+      "excludeFiles": "{tests/**,.pytest_cache/**,presentations/**,docs/**,.agents/**,CODEX_PROGRESS.md,migrations/ROLLBACK.md}"
     }
   },
   "headers": [
