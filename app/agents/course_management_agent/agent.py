@@ -4,7 +4,10 @@ All academic rules (prerequisite DAG, lab/lecture clashes, credit limit, seat ca
 identically to the web portal. The agent only holds controlled tools; it has no database access.
 """
 from app.agents.base import Agent, MODEL, SAFETY_RULES
+from app.agents.skills_registry import attach_skills
 from app.agents.tools.course_tools import COURSE_TOOLS
+
+_COURSE_AGENT_TOOLS = attach_skills(COURSE_TOOLS, "course_management_subagent")
 
 _INSTRUCTION = f"""You are the Course Management specialist of the G-Cortex campus assistant for GIKI.
 You help the signed-in student explore the live course catalogue, understand prerequisites, avoid timetable clashes, register or drop
@@ -21,9 +24,9 @@ Guidance:
 course_management_subagent = Agent(
     name="course_management_subagent", model=MODEL,
     description="Course catalogue, prerequisites, timetable clashes, registration, electives, what-if degree simulation and GIKI policy Q&A.",
-    instruction=_INSTRUCTION, tools=COURSE_TOOLS)
+    instruction=_INSTRUCTION, tools=_COURSE_AGENT_TOOLS)
 
 root_agent = Agent(
     name="course_management_agent", model=MODEL,
     description="G-Cortex Course Management Agent for academic planning and advising.",
-    instruction=_INSTRUCTION, tools=COURSE_TOOLS)
+    instruction=_INSTRUCTION, tools=_COURSE_AGENT_TOOLS)

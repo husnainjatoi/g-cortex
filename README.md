@@ -138,6 +138,20 @@ Per-meal / per-day rate billing modes remain selectable by the Mess Office but a
 * If the model is rate-limited or unavailable the user is told so and nothing is changed — there is no simulated fallback data.
 * Assistant actions are tagged `channel = assistant` in the audit log and show up immediately in the matching portal page.
 
+## Agent Skills (`app/agents/skills/`)
+Each specialized ADK subagent loads domain-scoped **Agent Skills** (`SKILL.md` packages with optional `references/` documents, following the `agentskills.io` specification) through Google ADK's native `SkillToolset` (`app/agents/skills_registry.py`):
+* **Course subagent**: `course-registration-planner`, `ask-giki-policy-advisor`
+* **Mess subagent**: `mess-billing-advisor`, `nutrition-allergen-guard`
+* **Requisition subagent**: `campus-event-requisition`, `lab-equipment-and-sports-booking`
+
+Skills are discoverable via `GET /api/orchestrator/skills`, inside the `/assistant` UI inspector, and through the MCP server.
+
+## Model Context Protocol (MCP) Server (`app/mcp/`)
+G-Cortex exposes a standards-compliant **MCP JSON-RPC 2.0** server (`2025-03-26` / `2024-11-05`) over both **Streamable HTTP** (`POST /api/mcp`, discovery at `GET /api/mcp/info`) and **stdio** (`python -m app.mcp --user-id 2024405`):
+* **Tools (`tools/list`, `tools/call`)**: 50 authenticated tools dynamically generated from the live Course, Mess, Requisition, and Agent Skills registries — bound to the signed-in `Actor`, enforcing identical RBAC, dry-run confirmation gates, and `channel = mcp` audit logging.
+* **Resources (`resources/list`, `resources/read`)**: Live `gcortex://` URIs for courses, daily mess menu/macros, bookable venues, sports facilities, the Agent Skills catalog, and the system architecture manifest.
+* **Prompts (`prompts/list`, `prompts/get`)**: Reusable multi-step workflow prompts (`plan-semester-courses`, `audit-monthly-mess-bill`, `plan-society-event`, `verify-giki-policy`).
+
 ## Event-driven pipeline
 Services write domain events in the same transaction as the change (outbox); after commit, idempotent handlers (`app/services/handlers.py`) run in their own
 transactions, recorded in `event_handler_runs` so duplicates are impossible and failures are retried (admin **Audit & Events** page / background loop).

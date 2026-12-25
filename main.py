@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import config, db
-from app.api import admin_router, auth_router, course_router, mess_router, orchestrator_router, portal_router, req_router
+from app.api import admin_router, auth_router, course_router, mcp_router, mess_router, orchestrator_router, portal_router, req_router
 from app.api import errors as api_errors
 from app.api.deps import csrf_guard, service_error_handler
 from app.services import billing, events, sports
@@ -110,6 +110,7 @@ app.include_router(mess_router.router, prefix="/api/mess", tags=["Mess Managemen
 app.include_router(req_router.router, prefix="/api/req", tags=["Requisition Management"])
 app.include_router(admin_router.router, prefix="/api/admin", tags=["Administration"])
 app.include_router(orchestrator_router.router, prefix="/api/orchestrator", tags=["AI Assistant"])
+app.include_router(mcp_router.router, prefix="/api/mcp", tags=["Model Context Protocol (MCP)"])
 
 
 @app.get("/health", tags=["Platform"])

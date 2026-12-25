@@ -1,6 +1,9 @@
 """Requisition Management subagent: sports bookings, society requisitions, venues, equipment via the shared services."""
 from app.agents.base import Agent, MODEL, SAFETY_RULES
+from app.agents.skills_registry import attach_skills
 from app.agents.tools.req_tools import REQ_TOOLS
+
+_REQ_AGENT_TOOLS = attach_skills(REQ_TOOLS, "requisition_management_subagent")
 
 _INSTRUCTION = f"""You are the Requisition & Resource specialist of the G-Cortex campus assistant for GIKI.
 You help the signed-in student reserve sports facilities (fair-use quotas, check-in PIN, no-show rules), recommend and requisition venues for
@@ -24,9 +27,9 @@ Guidance:
 requisition_management_subagent = Agent(
     name="requisition_management_subagent", model=MODEL,
     description="Sports reservations with quotas, society requisitions and approvals, venue recommendation, lab equipment custody.",
-    instruction=_INSTRUCTION, tools=REQ_TOOLS)
+    instruction=_INSTRUCTION, tools=_REQ_AGENT_TOOLS)
 
 root_agent = Agent(
     name="requisition_management_agent", model=MODEL,
     description="G-Cortex Requisition Management Agent for resource booking and approvals.",
-    instruction=_INSTRUCTION, tools=REQ_TOOLS)
+    instruction=_INSTRUCTION, tools=_REQ_AGENT_TOOLS)

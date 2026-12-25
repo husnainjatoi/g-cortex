@@ -4,8 +4,10 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
+from app.agents import skills_registry
 from app.agents.central_orchestrator import get_orchestrator, session_manager
 from app.api.deps import current_actor
+from app.mcp.server import mcp_server
 from app.services import pending_actions
 from app.services.actor import Actor
 
@@ -86,8 +88,33 @@ def list_sessions(actor: Actor = Depends(current_actor)):
     return session_manager.list_sessions(actor.user_id)
 
 
-@router.get("/status", summary="Assistant status")
+@router.get("/skills", summary="Registered Agent Skills (SKILL.md workflows)")
+def list_registered_skills(domain: Optional[str] = None, actor: Actor = Depends(current_actor)):
+    rows = skills_registry.list_skills(domain=domain, include_instructions=True)
+    return {"count": len(rows), "skills": rows}
+
+
+@router.get("/status", summary="Assistant status, subagents, tools, Agent Skills, MCP, and RAG")
 def orchestrator_status(actor: Actor = Depends(current_actor)):
     orch = get_orchestrator()
-    return {"orchestrator": "online" if orch.client else "model_unavailable",
-            "model": orch.model_name, "subagents": [{"id": k, "label": v} for k, v in _SUBAGENT_LABELS.items() if k != "central_orchestrator"]}
+    mcp_info = mcp_server.info()
+    skills = skills_registry.list_skills(include_instructions=False)
+    return {
+        "orchestrator": "online" if orch.client else "model_unavailable",
+        "model": orch.model_name,
+        "subagents": [{"id": k, "label": v} for k, v in _SUBAGENT_LABELS.items() if k != "central_orchestrator"],
+        "skills": {"count": len(skills), "items": skills},
+        "mcp": {
+            "protocol_version": mcp_info["protocol_version"],
+            "endpoint": mcp_info["transports"]["streamable_http"],
+            "stdio": mcp_info["transports"]["stdio"],
+            "tools_count": mcp_info["capabilities"]["tools"]["count"],
+            "resources_count": mcp_info["capabilities"]["resources"]["count"],
+            "prompts_count": mcp_info["capabilities"]["prompts"]["count"],
+        },
+        "rag": {
+            "name": "Ask GIKI",
+            "embedding_model": "gemini-embedding-001",
+            "vector_store": "PostgreSQL pgvector + full-text hybrid search",
+        },
+    }

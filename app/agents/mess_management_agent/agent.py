@@ -1,6 +1,9 @@
 """Mess Management subagent: monthly billing, security deposit, meal records, menus/macros/allergens via the shared services."""
 from app.agents.base import Agent, MODEL, SAFETY_RULES
+from app.agents.skills_registry import attach_skills
 from app.agents.tools.mess_tools import MESS_TOOLS
+
+_MESS_AGENT_TOOLS = attach_skills(MESS_TOOLS, "mess_management_subagent")
 
 _INSTRUCTION = f"""You are the Mess Management specialist of the G-Cortex campus assistant for GIKI.
 How GIKI's mess billing works (the backend implements exactly this - never describe anything else):
@@ -26,9 +29,9 @@ Guidance:
 mess_management_subagent = Agent(
     name="mess_management_subagent", model=MODEL,
     description="Monthly mess bills and invoices from verified meal attendance, security deposit and final clearance, payment receipts, meal records, menus, nutritional macros, allergen shield and mess-out declarations.",
-    instruction=_INSTRUCTION, tools=MESS_TOOLS)
+    instruction=_INSTRUCTION, tools=_MESS_AGENT_TOOLS)
 
 root_agent = Agent(
     name="mess_management_agent", model=MODEL,
     description="G-Cortex Mess Management Agent for dining operations.",
-    instruction=_INSTRUCTION, tools=MESS_TOOLS)
+    instruction=_INSTRUCTION, tools=_MESS_AGENT_TOOLS)

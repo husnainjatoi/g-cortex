@@ -22,8 +22,8 @@ class AssistantContext:
 _ctx: contextvars.ContextVar[AssistantContext | None] = contextvars.ContextVar("assistant_ctx", default=None)
 
 
-def set_context(actor: Actor, session_id: str):
-    return _ctx.set(AssistantContext(actor.as_channel("assistant"), session_id))
+def set_context(actor: Actor, session_id: str, channel: str = "assistant"):
+    return _ctx.set(AssistantContext(actor.as_channel(channel), session_id))
 
 
 def reset_context(token) -> None:
